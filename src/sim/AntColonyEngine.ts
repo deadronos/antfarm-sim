@@ -46,6 +46,15 @@ export class AntColonyEngine {
   public homePheromone: Float32Array;
   public soilDirty = true;
 
+  // Cached BFS distance fields for smooth tunnel & surface navigation
+  private navDirty = true;
+  private distToSurface: Int16Array;
+  private distToGranary: Int16Array;
+  private distToNursery: Int16Array;
+  private distToQueen: Int16Array;
+  private surfaceEntrances: number[] = [60];
+  private bfsQueue: Int32Array;
+
   public ants: AntEntity[] = [];
   public foodDrops: FoodDrop[] = [];
   public brood: BroodItem[] = [];
@@ -89,6 +98,12 @@ export class AntColonyEngine {
     this.foodPheromone = new Float32Array(GRID_W * GRID_H);
     this.homePheromone = new Float32Array(GRID_W * GRID_H);
 
+    this.distToSurface = new Int16Array(GRID_W * GRID_H);
+    this.distToGranary = new Int16Array(GRID_W * GRID_H);
+    this.distToNursery = new Int16Array(GRID_W * GRID_H);
+    this.distToQueen = new Int16Array(GRID_W * GRID_H);
+    this.bfsQueue = new Int32Array(GRID_W * GRID_H);
+
     this.reset(config, demoMode);
   }
 
@@ -129,6 +144,8 @@ export class AntColonyEngine {
     this.generateTerrainAndNest(demoMode);
     this.seedColony(demoMode);
     this.soilDirty = true;
+    this.navDirty = true;
+    this.rebuildNavFields();
   }
 
   private generateTerrainAndNest(demoMode: boolean): void {
@@ -486,7 +503,10 @@ export class AntColonyEngine {
         }
       }
     }
-    if (removed > 0) this.soilDirty = true;
+    if (removed > 0) {
+      this.soilDirty = true;
+      this.navDirty = true;
+    }
     return removed;
   }
 
@@ -677,10 +697,12 @@ export class AntColonyEngine {
 
   /** Main simulation tick (dt in real seconds, multiplied by speed) */
   public step(realDt: number, speed: number): void {
-    // Always animate soil/mist particles smoothly even if paused? Better: pause with speed 0, or let particles finish
     this.updateParticles(realDt);
 
     if (speed <= 0) return;
+    if (this.navDirty) {
+      this.rebuildNavFields();
+    }
     const dt = Math.min(realDt, 0.05) * speed;
     this.elapsedSimSeconds += dt;
 
@@ -919,9 +941,9 @@ export class AntColonyEngine {
         this.assignWorkerTask(ant);
       }
     } else if (ant.task === 'carrying_soil') {
-      const entX = 60;
-      const entY = this.surfaceY[60] - 0.8;
-      if (dist(ant.x, ant.y, entX, entY) < 4.5) {
+      const entX = this.findNearestEntranceX(ant.x);
+      const entY = this.getSurfaceY(entX) - 0.65;
+      if (ant.y <= this.getSurfaceY(ant.x) + 0.5 || dist(ant.x, ant.y, entX, entY) < 3.5) {
         ant.carrying = 'none';
         this.assignWorkerTask(ant);
       }
@@ -957,29 +979,91 @@ export class AntColonyEngine {
     // Deposit subtle home pheromone
     this.depositPheromone(ant.x, ant.y, 'home', 0.14 * dt * 6);
 
-    // Steering toward target (using entrance waypoint when transitioning between surface & underground)
-    let steerX = ant.targetX;
-    let steerY = ant.targetY;
-    const antSurfY = this.surfaceY[clamp(Math.floor(ant.x), 0, GRID_W - 1)] ?? SURFACE_BASE_Y;
-    const targetSurfY =
-      this.surfaceY[clamp(Math.floor(ant.targetX), 0, GRID_W - 1)] ?? SURFACE_BASE_Y;
-
-    const antOnSurface = ant.y <= antSurfY + 1.2;
+    const stepDist = baseSpeed * dt;
+    const antSurfY = this.getSurfaceY(ant.x);
+    const targetSurfY = this.getSurfaceY(ant.targetX);
     const targetOnSurface = ant.targetY <= targetSurfY + 1.2;
 
-    if (antOnSurface !== targetOnSurface) {
-      // Route through main entrance shaft
-      if (dist(ant.x, ant.y, 60, this.surfaceY[60]) > 5) {
-        steerX = 60;
-        steerY = antOnSurface ? this.surfaceY[60] + 1.5 : this.surfaceY[60] - 0.8;
+    // Ant is on the surface if near/above surface contour AND not already descended into a tunnel shaft
+    const onSurface = ant.y <= antSurfY + 0.35;
+
+    if (onSurface) {
+      // Determine horizontal destination on the surface
+      let goalX = ant.targetX;
+      let wantsToEnterTunnel = false;
+
+      if (!targetOnSurface) {
+        goalX = this.findNearestEntranceX(ant.x);
+        wantsToEnterTunnel = true;
+      }
+
+      // If we want to enter a tunnel and are right over a tunnel mouth, descend cleanly!
+      if (wantsToEnterTunnel && Math.abs(ant.x - goalX) < 1.8 && this.isOverTunnelMouth(ant.x)) {
+        const ny = ant.y + stepDist;
+        const nx = ant.x + clamp(goalX - ant.x, -stepDist * 0.5, stepDist * 0.5);
+        if (this.isAir(nx, ny)) {
+          ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
+          ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
+          ant.x = nx;
+          ant.y = ny;
+          ant.angle = Math.atan2(ant.vy, ant.vx);
+          ant.legPhase += dt * 18;
+          ant.z = clamp(ant.z + (Math.random() - 0.5) * 0.25 * dt, -0.4, 0.4);
+          return;
+        }
+      }
+
+      // Walk smoothly along the undulating surface contour (never blocked by terrain slopes!)
+      const dx = goalX - ant.x;
+      if (Math.abs(dx) < 1.2 && targetOnSurface) {
+        // Reached surface foraging spot — pick a new nearby surface spot or switch task
+        if (ant.task === 'foraging') {
+          const sx = clamp(ant.x + (Math.random() - 0.5) * 28, 10, GRID_W - 10);
+          ant.targetX = sx;
+          ant.targetY = this.getSurfaceY(sx) - 0.65;
+        } else {
+          this.assignWorkerTask(ant);
+        }
+      } else {
+        const dir = dx >= 0 ? 1 : -1;
+        const nx = clamp(ant.x + dir * stepDist, 4, GRID_W - 5);
+        const ny = this.getSurfaceY(nx) - 0.65;
+        ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
+        ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
+        ant.x = nx;
+        ant.y = ny;
+        ant.angle = Math.atan2(ant.vy, ant.vx);
+        ant.legPhase += dt * 18;
+      }
+
+      ant.z = clamp(ant.z + (Math.random() - 0.5) * 0.25 * dt, -0.4, 0.4);
+      return;
+    }
+
+    // --- UNDERGROUND NAVIGATION ---
+    // Choose a BFS flow field when heading to a known colony hub or surface
+    let flowField: Int16Array | null = null;
+    if (targetOnSurface || ant.task === 'carrying_soil') {
+      flowField = this.distToSurface;
+    } else if (ant.task === 'returning_food') {
+      flowField = this.distToGranary;
+    } else if (ant.task === 'tending_brood') {
+      flowField = this.distToNursery;
+    }
+
+    let desiredAngle = Math.atan2(ant.targetY - ant.y, ant.targetX - ant.x);
+    let hasFlowDirection = false;
+
+    if (flowField) {
+      const flowAngle = this.sampleFlowAngle(ant.x, ant.y, flowField);
+      if (flowAngle !== null) {
+        desiredAngle = flowAngle;
+        hasFlowDirection = true;
       }
     }
 
-    const desiredAngle = Math.atan2(steerY - ant.y, steerX - ant.x);
-    const stepDist = baseSpeed * dt;
-
-    // Candidate steering angles
-    const offsets = [0, 0.35, -0.35, 0.75, -0.75, 1.25, -1.25, 2.0, -2.0];
+    // Candidate steering angles: prioritize desiredAngle, with smooth wall-sliding fallbacks
+    const offsets = [0, 0.32, -0.32, 0.68, -0.68, 1.1, -1.1, 1.65, -1.65, 2.3, -2.3];
     let moved = false;
     let bestAngle = desiredAngle;
     let bestScore = -Infinity;
@@ -991,16 +1075,21 @@ export class AntColonyEngine {
 
       if (nx < 3 || nx >= GRID_W - 3 || ny < 4 || ny >= GRID_H - 3) continue;
 
-      const localSurf = this.surfaceY[clamp(Math.floor(nx), 0, GRID_W - 1)] ?? SURFACE_BASE_Y;
+      const localSurf = this.getSurfaceY(nx);
       // Don't float into sky above surface!
-      if (ny < localSurf - 1.6) continue;
+      if (ny < localSurf - 1.2) continue;
 
       if (this.isAir(nx, ny)) {
-        let score = Math.cos(off) * 2.0 + (Math.random() - 0.5) * 0.25;
+        // Blend goal alignment with current heading momentum so ants glide cleanly around corners
+        const headingAlign = Math.cos(a - ant.angle);
+        let score =
+          Math.cos(off) * (hasFlowDirection ? 2.6 : 1.9) +
+          headingAlign * 0.65 +
+          (Math.random() - 0.5) * 0.18;
         if (ant.task === 'foraging') {
-          score += this.samplePheromone(nx, ny, 'food') * 1.8;
+          score += this.samplePheromone(nx, ny, 'food') * 1.4;
         } else if (ant.task === 'returning_food') {
-          score += this.samplePheromone(nx, ny, 'home') * 1.2;
+          score += this.samplePheromone(nx, ny, 'home') * 0.9;
         }
         if (score > bestScore) {
           bestScore = score;
@@ -1011,11 +1100,11 @@ export class AntColonyEngine {
     }
 
     if (moved) {
-      let nx = ant.x + Math.cos(bestAngle) * stepDist;
+      const nx = ant.x + Math.cos(bestAngle) * stepDist;
       let ny = ant.y + Math.sin(bestAngle) * stepDist;
-      const localSurf = this.surfaceY[clamp(Math.floor(nx), 0, GRID_W - 1)] ?? SURFACE_BASE_Y;
-      // Snap gently to surface contour when walking outside
-      if (ny < localSurf + 0.2 && ant.y < localSurf + 1.5) {
+      const localSurf = this.getSurfaceY(nx);
+      // If we just emerged out of a tunnel onto the surface, settle cleanly onto surface contour
+      if (ny < localSurf - 0.45 && targetOnSurface) {
         ny = localSurf - 0.65;
       }
       ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
@@ -1034,21 +1123,174 @@ export class AntColonyEngine {
         if (removed > 0) {
           ant.carrying = 'soil';
           ant.task = 'carrying_soil';
-          ant.targetX = 60;
-          ant.targetY = this.surfaceY[60] - 0.8;
+          ant.targetX = this.findNearestEntranceX(ant.x);
+          ant.targetY = this.getSurfaceY(ant.targetX) - 0.65;
           ant.logMessage = `Carrying excavated ${sub.name.toLowerCase()} grains to surface.`;
         }
       }
     } else {
-      // Unstick: nudge randomly toward open neighbor or pick new target
-      ant.angle += (Math.random() - 0.5) * 1.5;
-      if (Math.random() < 0.08) {
-        this.assignWorkerTask(ant);
+      // Unstick: step toward any open neighbor cell or reassign task
+      for (let k = 0; k < 8; k++) {
+        const a = ant.angle + Math.PI * 0.25 * (k + 1);
+        const nx = ant.x + Math.cos(a) * stepDist;
+        const ny = ant.y + Math.sin(a) * stepDist;
+        if (this.isAir(nx, ny)) {
+          ant.x = nx;
+          ant.y = ny;
+          ant.angle = a;
+          break;
+        }
+      }
+      if (Math.random() < 0.15) {
+        if (ant.caste === 'minor' && ant.carrying === 'none') {
+          this.assignWorkerTask(ant);
+        } else if (ant.caste === 'major') {
+          ant.stateTimer = 0;
+        }
       }
     }
 
     // Gentle Z drift inside glass walls
     ant.z = clamp(ant.z + (Math.random() - 0.5) * 0.25 * dt, -0.4, 0.4);
+  }
+
+  public getSurfaceY(gx: number): number {
+    const clamped = clamp(gx, 0, GRID_W - 1.001);
+    const i0 = Math.floor(clamped);
+    const i1 = Math.min(GRID_W - 1, i0 + 1);
+    const frac = clamped - i0;
+    return this.surfaceY[i0] * (1 - frac) + this.surfaceY[i1] * frac;
+  }
+
+  private isOverTunnelMouth(gx: number): boolean {
+    const ix = clamp(Math.round(gx), 2, GRID_W - 3);
+    const sy = Math.floor(this.surfaceY[ix]);
+    return (
+      !this.isSoil(ix, sy + 1) &&
+      !this.isSoil(ix, sy + 2)
+    );
+  }
+
+  private findNearestEntranceX(gx: number): number {
+    if (this.surfaceEntrances.length === 0) return 60;
+    let bestX = this.surfaceEntrances[0];
+    let bestD = Math.abs(gx - bestX);
+    for (let i = 1; i < this.surfaceEntrances.length; i++) {
+      const d = Math.abs(gx - this.surfaceEntrances[i]);
+      if (d < bestD) {
+        bestD = d;
+        bestX = this.surfaceEntrances[i];
+      }
+    }
+    return bestX;
+  }
+
+  private rebuildNavFields(): void {
+    this.navDirty = false;
+
+    // Discover all open surface tunnel mouths (clustered by X)
+    const entrances: number[] = [];
+    let inMouth = false;
+    let mouthStart = 0;
+    for (let x = 3; x < GRID_W - 3; x++) {
+      const open = this.isOverTunnelMouth(x);
+      if (open && !inMouth) {
+        inMouth = true;
+        mouthStart = x;
+      } else if (!open && inMouth) {
+        inMouth = false;
+        entrances.push(Math.round((mouthStart + x - 1) * 0.5));
+      }
+    }
+    if (inMouth) entrances.push(Math.round((mouthStart + GRID_W - 4) * 0.5));
+    this.surfaceEntrances = entrances.length > 0 ? entrances : [60];
+
+    // 1. Distance to any surface entrance mouth
+    const surfaceSeeds: Array<[number, number]> = this.surfaceEntrances.map((ex) => [
+      ex,
+      Math.max(4, Math.floor(this.surfaceY[ex]) - 1),
+    ]);
+    this.computeBfsField(surfaceSeeds, this.distToSurface);
+
+    // 2. Distance to key chambers
+    const queen = this.chambers[0];
+    const nursery = this.chambers[1] || queen;
+    const granary = this.chambers[2] || queen;
+
+    if (queen) this.computeBfsField([[Math.round(queen.x), Math.round(queen.y)]], this.distToQueen);
+    if (nursery) this.computeBfsField([[Math.round(nursery.x), Math.round(nursery.y)]], this.distToNursery);
+    if (granary) this.computeBfsField([[Math.round(granary.x), Math.round(granary.y)]], this.distToGranary);
+  }
+
+  private computeBfsField(seeds: Array<[number, number]>, out: Int16Array): void {
+    out.fill(-1);
+    let head = 0;
+    let tail = 0;
+
+    for (const [sx, sy] of seeds) {
+      const cx = clamp(sx, 2, GRID_W - 3);
+      const cy = clamp(sy, 3, GRID_H - 3);
+      const idx = cy * GRID_W + cx;
+      if (out[idx] === -1) {
+        out[idx] = 0;
+        this.bfsQueue[tail++] = idx;
+      }
+    }
+
+    const dirs = [-1, 1, -GRID_W, GRID_W];
+    while (head < tail) {
+      const curr = this.bfsQueue[head++];
+      const currDist = out[curr];
+      const cx = curr % GRID_W;
+      const cy = (curr - cx) / GRID_W;
+
+      for (let d = 0; d < 4; d++) {
+        const next = curr + dirs[d];
+        if (next < 0 || next >= GRID_W * GRID_H) continue;
+        if (out[next] !== -1) continue;
+        const nx = next % GRID_W;
+        const ny = (next - nx) / GRID_W;
+        if (Math.abs(nx - cx) + Math.abs(ny - cy) !== 1) continue;
+        if (nx < 2 || nx >= GRID_W - 2 || ny < 3 || ny >= GRID_H - 2) continue;
+
+        // Only traverse underground air + narrow surface corridor (prevent BFS flooding sky)
+        if (this.soil[next] !== 0) continue;
+        if (ny < Math.floor(this.surfaceY[nx]) - 1) continue;
+
+        out[next] = currDist + 1;
+        this.bfsQueue[tail++] = next;
+      }
+    }
+  }
+
+  private sampleFlowAngle(gx: number, gy: number, field: Int16Array): number | null {
+    const ix = clamp(Math.floor(gx), 2, GRID_W - 3);
+    const iy = clamp(Math.floor(gy), 3, GRID_H - 3);
+    const currDist = field[iy * GRID_W + ix];
+    if (currDist <= 0) return null;
+
+    // Sample a 5x5 neighborhood for smooth diagonal flow vectors
+    let bestDist = currDist;
+    let bestDx = 0;
+    let bestDy = 0;
+
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = ix + dx;
+        const ny = iy + dy;
+        if (nx < 2 || nx >= GRID_W - 2 || ny < 3 || ny >= GRID_H - 2) continue;
+        const nd = field[ny * GRID_W + nx];
+        if (nd >= 0 && nd < bestDist) {
+          bestDist = nd;
+          bestDx = dx;
+          bestDy = dy;
+        }
+      }
+    }
+
+    if (bestDx === 0 && bestDy === 0) return null;
+    return Math.atan2(bestDy, bestDx);
   }
 
   private depositPheromone(gx: number, gy: number, type: 'food' | 'home', amount: number): void {
