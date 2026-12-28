@@ -7,28 +7,26 @@ import { Terrarium3D } from './Terrarium3D';
 interface ColonySetupViewProps {
   config: ColonyConfig;
   onChangeConfig: (next: ColonyConfig) => void;
-  onLaunchColony: () => void;
-  onQuickDemo: () => void;
-  onOpenDashboard: () => void;
+  onLaunchYoung: () => void;
+  onLaunchMature: () => void;
+  onReturnToSim: () => void;
 }
 
 export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
   config,
   onChangeConfig,
-  onLaunchColony,
-  onQuickDemo,
-  onOpenDashboard,
+  onLaunchYoung,
+  onLaunchMature,
+  onReturnToSim,
 }) => {
   const selectedSpecies = SPECIES_MAP[config.speciesId];
   const selectedSubstrate = SUBSTRATE_MAP[config.substrateId];
 
-  // Live 3D preview engine synced with selected species & substrate
   const previewEngine = useMemo(() => {
     return new AntColonyEngine(config, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Update preview engine whenever species or substrate changes
   React.useEffect(() => {
     if (
       previewEngine.speciesId !== config.speciesId ||
@@ -47,145 +45,121 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-light-surface text-light-on-surface">
-      {/* Top Header */}
-      <header className="w-full border-b-[1.5px] border-light-outline-variant bg-light-surface-container-lowest px-gutter-lg py-gutter-md">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-gutter-md">
-          <div className="flex items-center gap-gutter-sm">
-            <div className="w-9 h-9 rounded bg-light-primary text-light-on-primary flex items-center justify-center">
+    <div className="min-h-screen flex flex-col bg-obsidian-950 text-stone-100">
+      {/* Compact Header */}
+      <header className="w-full border-b border-white/10 bg-obsidian-900/90 backdrop-blur-md px-6 py-3">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-md bg-gradient-to-br from-amber-500 to-amber-700 text-obsidian-950 flex items-center justify-center">
               <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                 pest_control
               </span>
             </div>
-            <div className="flex items-baseline gap-gutter-sm">
-              <span className="font-headline text-headline-md text-light-on-surface">
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-headline text-[19px] font-bold text-stone-100">
                 Formicarium Lab
               </span>
-              <span
-                role="status"
-                className="inline-flex items-center px-gutter-sm py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant border-[1.5px] border-light-outline-variant"
-              >
-                <span className="font-mono text-mono-sm">3D Sandbox · v1.4</span>
+              <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-[11px] text-amber-300">
+                v2.0 · Volumetric 3D
               </span>
             </div>
           </div>
 
-          <nav className="flex items-center gap-gutter-sm" aria-label="Primary actions">
-            <button
-              type="button"
-              onClick={onOpenDashboard}
-              className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border-[1.5px] border-light-outline-variant hover:bg-light-surface-container-low hover:border-light-outline transition-colors duration-state-change ease-state-change"
-            >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                analytics
-              </span>
-              <span className="font-label text-label-lg">Resource Dashboard</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onQuickDemo}
-              className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border-[1.5px] border-light-outline-variant hover:bg-light-surface-container-low hover:border-light-outline transition-colors duration-state-change ease-state-change"
-            >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                visibility
-              </span>
-              <span className="font-label text-label-lg">Quick Demo</span>
-            </button>
-          </nav>
+          <button
+            type="button"
+            onClick={onReturnToSim}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/12 text-stone-200 text-[13px] font-label transition-colors"
+          >
+            <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+              arrow_back
+            </span>
+            Return to Active Terrarium
+          </button>
         </div>
       </header>
 
-      {/* Main Split-Screen Showcase */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-gutter-lg py-gutter-xl grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
-        {/* Left Column: 3D Terrarium Preview Diorama */}
-        <section className="lg:col-span-7 flex flex-col gap-gutter-md" aria-label="3D Terrarium Preview">
-          <div className="flex flex-col gap-gutter-xs">
-            <h1 className="font-display text-display-lg-mobile lg:text-display-lg text-light-on-surface">
-              Build a living 3D ant colony.
+      {/* Main Split-Screen Diorama & Setup */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-6 py-6 grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+        {/* Left: Live Rotating 3D Volumetric Preview */}
+        <section className="md:col-span-7 flex flex-col gap-4" aria-label="Live 3D Terrarium Preview">
+          <div className="flex flex-col gap-1.5">
+            <h1 className="font-display text-[32px] lg:text-[40px] leading-tight font-bold text-stone-50 tracking-tight">
+              Configure a living 3D formicarium.
             </h1>
-            <p className="font-body text-body-md text-light-on-surface-variant max-w-prose">
-              Sculpt subterranean chambers, balance terrarium moisture, and observe real-time foraging
-              behavior in a relaxed biology sandbox.
+            <p className="text-[14px] text-stone-400 max-w-prose">
+              Watch articulated 6-legged ants excavate volumetric tunnels, build crater mounds,
+              share honeydew via trophallaxis, and cultivate subterranean chambers.
             </p>
           </div>
 
-          {/* Live 3D Diorama Frame */}
-          <div className="rounded-md bg-light-surface-container-lowest border-[1.5px] border-light-outline-variant overflow-hidden flex flex-col">
-            <div className="relative bg-light-surface-container-low h-[420px]">
+          <div className="rounded-xl bg-obsidian-900 border border-white/12 overflow-hidden flex flex-col shadow-2xl">
+            <div className="relative h-[440px]">
               <Terrarium3D
                 engine={previewEngine}
                 speed={1}
                 activeTool="inspect"
-                showPheromones={false}
+                digBrush="tunnel"
+                foodKind="honeydew"
+                overlayMode="none"
+                redLightMode={false}
+                showChamberLabels={false}
+                cameraPreset="diorama"
+                cameraPresetNonce={0}
                 previewMode
               />
 
-              <div className="absolute top-gutter-md left-gutter-md flex flex-wrap items-center gap-gutter-xs pointer-events-none">
-                <span className="inline-flex items-center gap-1.5 px-gutter-sm py-1 rounded-sm bg-light-surface-container-lowest/95 border-[1.5px] border-light-outline-variant font-mono text-mono-sm text-light-on-surface tabular-nums">
-                  <span className="w-2 h-2 rounded-full bg-success" />
-                  <span>{selectedSubstrate.badgeText}</span>
+              <div className="absolute top-3.5 left-3.5 flex flex-wrap items-center gap-2 pointer-events-none">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-obsidian-950/80 backdrop-blur-md border border-white/12 font-mono text-[11px] text-stone-200 tabular-nums">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  {selectedSubstrate.badgeText}
                 </span>
-                <span className="inline-flex items-center px-gutter-sm py-1 rounded-sm bg-light-surface-container-lowest/95 border-[1.5px] border-light-outline-variant font-mono text-mono-sm text-light-primary tabular-nums">
-                  3D Cutaway Ready
+                <span className="inline-flex items-center px-2.5 py-1 rounded bg-obsidian-950/80 backdrop-blur-md border border-amber-400/30 font-mono text-[11px] text-amber-300">
+                  Sculpted GLB + Marching Squares
                 </span>
               </div>
             </div>
 
-            <div className="px-gutter-md py-gutter-sm border-t-[1.5px] border-light-outline-variant bg-light-surface-container-lowest flex flex-wrap items-center justify-between gap-gutter-md">
-              <div className="flex flex-wrap items-center gap-gutter-md">
-                <div className="flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">
+            <div className="px-4 py-3 border-t border-white/10 bg-obsidian-950/60 flex flex-wrap items-center justify-between gap-3 text-[12px]">
+              <div className="flex flex-wrap items-center gap-4 text-stone-300">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px]">
+                  <span className="material-symbols-outlined text-[16px] text-amber-400" aria-hidden="true">
                     thermostat
                   </span>
-                  <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                    23.4°C
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-[18px] text-light-tertiary" aria-hidden="true">
-                    wb_sunny
-                  </span>
-                  <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                    Daylight Cycle
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-[18px] text-success" aria-hidden="true">
+                  23.4°C
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-stone-300">
+                  <span className="material-symbols-outlined text-[16px] text-emerald-400" aria-hidden="true">
                     eco
                   </span>
-                  <span className="font-body text-body-sm text-light-on-surface-variant">
-                    {selectedSpecies.shortNote}
-                  </span>
-                </div>
+                  {selectedSpecies.shortNote}
+                </span>
               </div>
-              <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                45 × 30 × 12 cm
+              <span className="font-mono text-[11px] text-stone-400 tabular-nums">
+                45 × 30 × 10 cm
               </span>
             </div>
           </div>
         </section>
 
-        {/* Right Column: Colony Setup Card */}
-        <section className="lg:col-span-5" aria-label="Colony Configuration">
-          <article className="rounded-md bg-light-surface-container-lowest border-[1.5px] border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
-            <header className="flex items-center justify-between gap-gutter-sm pb-gutter-sm border-b-[1.5px] border-light-outline-variant">
+        {/* Right: Colony Configuration Panel */}
+        <section className="md:col-span-5" aria-label="Colony Configuration">
+          <article className="rounded-xl bg-obsidian-900 border border-white/15 p-5 flex flex-col gap-4 shadow-2xl">
+            <header className="flex items-center justify-between pb-3.5 border-b border-white/10">
               <div>
-                <h2 className="font-headline text-headline-md text-light-on-surface">Colony Setup</h2>
-                <p className="font-body text-body-sm text-light-on-surface-variant">
-                  Configure your glass terrarium before seeding the queen.
+                <h2 className="font-headline text-[20px] font-bold text-stone-100">Colony Setup</h2>
+                <p className="text-[12px] text-stone-400">
+                  Select species morphology and geological substrate.
                 </p>
               </div>
-              <span className="material-symbols-outlined text-[24px] text-light-primary" aria-hidden="true">
+              <span className="material-symbols-outlined text-[24px] text-amber-400" aria-hidden="true">
                 science
               </span>
             </header>
 
-            {/* Colony Name */}
-            <div className="flex flex-col gap-gutter-xs">
+            <div className="flex flex-col gap-1.5">
               <label
                 htmlFor="colony-name"
-                className="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider"
+                className="font-mono text-[11px] text-stone-400 uppercase tracking-wider"
               >
                 Terrarium Name
               </label>
@@ -194,17 +168,16 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                 type="text"
                 value={config.colonyName}
                 onChange={(e) => onChangeConfig({ ...config, colonyName: e.target.value })}
-                placeholder="Oakwood Terrarium"
-                className="w-full rounded border-[1.5px] border-light-outline-variant bg-light-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface focus:border-light-primary focus:outline-none"
+                placeholder="Oakwood Formicarium"
+                className="w-full rounded-lg border border-white/15 bg-obsidian-950/80 px-3.5 py-2 text-[14px] text-stone-100 focus:border-amber-400 focus:outline-none"
               />
             </div>
 
-            {/* Ant Species Selector */}
-            <div className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
+            <div className="flex flex-col gap-2">
+              <span className="font-mono text-[11px] text-stone-400 uppercase tracking-wider">
                 Ant Species
               </span>
-              <div className="grid grid-cols-1 gap-gutter-sm">
+              <div className="flex flex-col gap-2">
                 {SPECIES_LIST.map((sp) => {
                   const active = sp.id === config.speciesId;
                   return (
@@ -213,21 +186,19 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                       type="button"
                       onClick={() => handleSpeciesSelect(sp.id)}
                       aria-pressed={active}
-                      className={`text-left rounded-md bg-light-surface-container-lowest border-[1.5px] p-gutter-sm flex flex-col gap-0.5 transition-colors duration-state-change ease-state-change ${
+                      className={`text-left rounded-lg border p-3 flex flex-col gap-1 transition-colors ${
                         active
-                          ? 'border-light-primary ring-1 ring-light-primary'
-                          : 'border-light-outline-variant hover:border-light-outline'
+                          ? 'bg-amber-500/12 border-amber-400/70'
+                          : 'bg-obsidian-950/50 border-white/10 hover:border-white/25'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-gutter-sm">
-                        <span className="font-title text-title-md text-light-on-surface">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-title text-[14px] font-bold text-stone-100 italic">
                           {sp.name}
                         </span>
-                        <span className={`font-mono text-mono-sm ${sp.tagColorClass}`}>
-                          {sp.tag}
-                        </span>
+                        <span className="font-mono text-[11px] text-amber-300">{sp.tag}</span>
                       </div>
-                      <span className="font-body text-body-sm text-light-on-surface-variant">
+                      <span className="text-[12px] text-stone-400 leading-snug">
                         {sp.description}
                       </span>
                     </button>
@@ -236,15 +207,14 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
               </div>
             </div>
 
-            {/* Substrate Tabs */}
-            <div className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
+            <div className="flex flex-col gap-2">
+              <span className="font-mono text-[11px] text-stone-400 uppercase tracking-wider">
                 Soil Substrate
               </span>
               <div
                 role="tablist"
                 aria-label="Soil substrate"
-                className="grid grid-cols-3 p-1 rounded bg-light-surface-container border-[1.5px] border-light-outline-variant gap-1"
+                className="grid grid-cols-3 p-1 rounded-lg bg-obsidian-950/80 border border-white/10 gap-1"
               >
                 {SUBSTRATE_LIST.map((sub) => {
                   const active = sub.id === config.substrateId;
@@ -255,10 +225,10 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                       type="button"
                       aria-selected={active}
                       onClick={() => handleSubstrateSelect(sub.id)}
-                      className={`px-gutter-sm py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change ease-state-change ${
+                      className={`px-2 py-1.5 rounded-md text-[12px] font-label transition-colors ${
                         active
-                          ? 'bg-light-primary text-light-on-primary'
-                          : 'text-light-on-surface-variant hover:bg-light-surface-container-low'
+                          ? 'bg-amber-500 text-obsidian-950 font-semibold'
+                          : 'text-stone-400 hover:text-stone-100 hover:bg-white/5'
                       }`}
                     >
                       {sub.name}
@@ -268,25 +238,26 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
               </div>
             </div>
 
-            {/* Primary CTA Footer */}
-            <footer className="pt-gutter-sm border-t-[1.5px] border-light-outline-variant flex items-center justify-between gap-gutter-md">
-              <div className="flex flex-col">
-                <span className="font-mono text-mono-sm text-light-on-surface tabular-nums">
-                  1 Queen + 24 Workers
-                </span>
-                <span className="font-body text-body-sm text-light-on-surface-variant">
-                  Sandbox mode · No predators
-                </span>
-              </div>
+            <footer className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
               <button
                 type="button"
-                onClick={onLaunchColony}
-                className="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary border-[1.5px] border-light-primary hover:bg-light-primary-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary transition-colors duration-state-change ease-state-change"
+                onClick={onLaunchYoung}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-stone-100 text-[13px] font-label transition-colors"
+              >
+                <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                  eco
+                </span>
+                Young Colony (30)
+              </button>
+              <button
+                type="button"
+                onClick={onLaunchMature}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-obsidian-950 font-bold text-[13px] font-label transition-colors"
               >
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                   play_arrow
                 </span>
-                <span className="font-label text-label-lg">Launch Colony</span>
+                Mature Colony (88)
               </button>
             </footer>
           </article>

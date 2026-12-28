@@ -1,32 +1,42 @@
 export type SpeciesId = 'lasius_niger' | 'camponotus' | 'atta_cephalotes';
 export type SubstrateId = 'sandy_loam' | 'forest_humus' | 'chalk_clay';
 export type ColonyFocus = 'balanced' | 'excavate' | 'forage';
-export type ToolMode = 'dig' | 'feed' | 'inspect';
-export type ViewScreen = 'setup' | 'sim' | 'dashboard';
-export type SimSpeed = 0 | 1 | 2 | 5;
+export type ToolMode = 'dig' | 'feed' | 'mist' | 'inspect';
+export type DigBrushSize = 'tunnel' | 'chamber';
+export type FoodKind = 'honeydew' | 'seed' | 'protein' | 'leaf';
+export type OverlayMode = 'none' | 'pheromones' | 'moisture';
+export type CameraPreset = 'diorama' | 'cutaway' | 'surface' | 'queen' | 'follow';
+export type ViewScreen = 'sim' | 'setup' | 'dashboard';
+export type SimSpeed = 0 | 1 | 2 | 4;
 
 export type AntCaste = 'queen' | 'minor' | 'major';
+export type AntRole = 'queen' | 'forager' | 'excavator' | 'nurse' | 'soldier';
 export type AntTask =
   | 'foraging'
   | 'digging'
   | 'returning_food'
   | 'carrying_soil'
   | 'tending_brood'
+  | 'carrying_brood'
+  | 'tending_fungus'
+  | 'trophallaxis'
   | 'patrolling'
+  | 'alarm_response'
   | 'laying_eggs'
   | 'resting';
 
-export type CarryItem = 'none' | 'honeydew' | 'seed' | 'soil' | 'brood';
+export type CarryItem = 'none' | 'honeydew' | 'seed' | 'protein' | 'leaf' | 'soil' | 'brood';
 
 export interface SpeciesConfig {
   id: SpeciesId;
   name: string;
+  commonName: string;
   tag: string;
-  tagColorClass: string;
   shortNote: string;
   description: string;
-  antColor: number;
-  antAccentColor: number;
+  chitinColor: number;
+  chitinHighlight: number;
+  callowColor: number;
   queenScale: number;
   minorScale: number;
   majorScale: number;
@@ -34,6 +44,7 @@ export interface SpeciesConfig {
   moveSpeed: number;
   majorRatio: number;
   hasFungusGarden: boolean;
+  preferredFood: FoodKind;
 }
 
 export interface SubstrateConfig {
@@ -43,9 +54,12 @@ export interface SubstrateConfig {
   badgeText: string;
   hardness: number;
   evaporationRate: number;
-  /** RGB hex colors from top stratum to deep stratum */
-  strataColors: [number, number, number, number];
+  collapseSensitivity: number;
+  rockDensity: number;
+  /** 5 geological strata hex colors from topsoil to deep bedrock clay */
+  strataColors: [number, number, number, number, number];
   cavityColor: number;
+  wallColor: number;
   pebbleColor: number;
   mossColor: number;
 }
@@ -53,19 +67,27 @@ export interface SubstrateConfig {
 export interface AntEntity {
   id: number;
   caste: AntCaste;
+  role: AntRole;
   x: number; // grid coordinates 0..GRID_W
-  y: number; // grid coordinates 0..GRID_H (0 is top/sky, GRID_H is bottom)
-  z: number; // -0.45..0.45 depth within glass slice
+  y: number; // grid coordinates 0..GRID_H (0 = top sky, GRID_H = bottom)
+  z: number; // -0.42..0.42 depth within glass slice
   vx: number;
   vy: number;
   angle: number;
+  speedNorm: number; // 0..1 for gait amplitude
   task: AntTask;
   carrying: CarryItem;
-  energy: number;
+  crop: number; // 0..1 social stomach nectar fullness
+  energy: number; // 0..1
+  sclerotization: number; // 0..1 (callow ants start ~0.25 pale amber and darken to 1.0)
+  ageHours: number;
   targetX: number;
   targetY: number;
   legPhase: number;
+  antennaPhase: number;
+  mandibleOpen: number; // 0..1
   stateTimer: number;
+  partnerId: number | null;
   logMessage: string;
 }
 
@@ -76,7 +98,7 @@ export interface FoodDrop {
   z: number;
   amount: number;
   maxAmount: number;
-  kind: 'honeydew' | 'seed' | 'protein';
+  kind: FoodKind;
 }
 
 export interface BroodItem {
@@ -86,6 +108,7 @@ export interface BroodItem {
   x: number;
   y: number;
   z: number;
+  carriedByAntId: number | null;
 }
 
 export interface SoilParticle {
@@ -99,15 +122,7 @@ export interface SoilParticle {
   maxLife: number;
   color: number;
   size: number;
-}
-
-export interface MistParticle {
-  x: number;
-  y: number;
-  z: number;
-  vy: number;
-  life: number;
-  maxLife: number;
+  kind: 'soil' | 'mist' | 'nectar';
 }
 
 export interface Chamber {
@@ -124,7 +139,19 @@ export interface FieldLogEntry {
   id: number;
   day: number;
   timeStr: string;
+  category: 'forage' | 'excavate' | 'brood' | 'climate' | 'social' | 'alarm';
   message: string;
+}
+
+export interface TelemetryPoint {
+  day: number;
+  hour: number;
+  population: number;
+  brood: number;
+  nectarPct: number;
+  proteinPct: number;
+  moisturePct: number;
+  excavatedCm3: number;
 }
 
 export interface ColonyConfig {
@@ -139,9 +166,14 @@ export interface ColonySnapshot {
   substrateId: SubstrateId;
   focus: ColonyFocus;
   population: number;
+  adultCount: number;
   minorCount: number;
   majorCount: number;
+  callowCount: number;
   broodCount: number;
+  eggCount: number;
+  larvaCount: number;
+  pupaCount: number;
   growthPerWeek: number;
   queenVitality: number;
   nextEclosionHours: number;
@@ -151,13 +183,19 @@ export interface ColonySnapshot {
   seedsMg: number;
   proteinPct: number;
   proteinMg: number;
+  fungusBiomassPct: number;
   moisturePct: number;
   temperatureC: number;
+  excavatedCm3: number;
+  trophallaxisEvents: number;
   day: number;
   hour: number;
   minute: number;
-  healthStatus: 'Healthy' | 'Thirsty' | 'Hungry';
+  timeOfDayHours: number;
+  healthStatus: 'Thriving' | 'Thirsty' | 'Hungry' | 'Alert';
   chambers: Chamber[];
   fieldLog: FieldLogEntry[];
+  history: TelemetryPoint[];
   selectedAnt: AntEntity | null;
+  roleCounts: Record<AntRole, number>;
 }

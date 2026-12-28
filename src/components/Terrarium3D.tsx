@@ -1,611 +1,598 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { AntInstancedRenderer } from '../scene/antInstancedRenderer';
+import {
+  buildSurfaceTerrainGeometry,
+  buildVolumetricTunnelGeometry,
+  gridToWorld,
+  SoilTexturePainter,
+  WORLD_D,
+  WORLD_H,
+  WORLD_W,
+  worldToGrid,
+} from '../scene/marchingSquaresSoil';
+import { buildTerrariumEnclosure } from '../scene/terrariumProps';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
-import { SimSpeed, ToolMode } from '../sim/types';
+import {
+  CameraPreset,
+  DigBrushSize,
+  FoodKind,
+  OverlayMode,
+  SimSpeed,
+  ToolMode,
+} from '../sim/types';
 
-const WORLD_W = 15;
-const WORLD_H = 10;
-const WORLD_D = 3.2;
-const MAX_ANTS = 200;
-const MAX_BROOD = 60;
-const MAX_FOOD = 60;
-const MAX_PARTICLES = 180;
+const MAX_BROOD = 64;
+const MAX_FOOD = 64;
+const MAX_PARTICLES = 240;
+
+interface ProjectedChamberPin {
+  id: string;
+  name: string;
+  depthCm: number;
+  x: number;
+  y: number;
+  visible: boolean;
+}
 
 interface Terrarium3DProps {
   engine: AntColonyEngine;
   speed: SimSpeed;
   activeTool: ToolMode;
-  showPheromones: boolean;
+  digBrush: DigBrushSize;
+  foodKind: FoodKind;
+  overlayMode: OverlayMode;
+  redLightMode: boolean;
+  showChamberLabels: boolean;
+  cameraPreset: CameraPreset;
+  cameraPresetNonce: number;
   previewMode?: boolean;
-  cameraResetNonce?: number;
-  cameraAnglePreset?: 'front' | 'iso';
   onInteract?: () => void;
-}
-
-function gridToWorld(gx: number, gy: number, gz = 0): THREE.Vector3 {
-  const wx = (gx / GRID_W - 0.5) * WORLD_W;
-  const wy = (0.5 - gy / GRID_H) * WORLD_H;
-  const wz = gz * (WORLD_D * 0.72);
-  return new THREE.Vector3(wx, wy, wz);
-}
-
-function worldToGrid(wx: number, wy: number): { gx: number; gy: number } {
-  const gx = (wx / WORLD_W + 0.5) * GRID_W;
-  const gy = (0.5 - wy / WORLD_H) * GRID_H;
-  return { gx, gy };
-}
-
-function hexToRgb(hex: number): [number, number, number] {
-  return [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255];
-}
-
-function lerpColor(a: [number, number, number], b: [number, number, number], t: number): [number, number, number] {
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * t),
-    Math.round(a[1] + (b[1] - a[1]) * t),
-    Math.round(a[2] + (b[2] - a[2]) * t),
-  ];
+  onExitFollow?: () => void;
 }
 
 export const Terrarium3D: React.FC<Terrarium3DProps> = ({
   engine,
   speed,
   activeTool,
-  showPheromones,
+  digBrush,
+  foodKind,
+  overlayMode,
+  redLightMode,
+  showChamberLabels,
+  cameraPreset,
+  cameraPresetNonce,
   previewMode = false,
-  cameraResetNonce = 0,
-  cameraAnglePreset = 'iso',
   onInteract,
+  onExitFollow,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [chamberPins, setChamberPins] = useState<ProjectedChamberPin[]>([]);
 
-  // Keep latest props in refs for animation loop & pointer handlers
   const propsRef = useRef({
     engine,
     speed,
     activeTool,
-    showPheromones,
+    digBrush,
+    foodKind,
+    overlayMode,
+    redLightMode,
+    showChamberLabels,
+    cameraPreset,
     previewMode,
     onInteract,
+    onExitFollow,
   });
   propsRef.current = {
     engine,
     speed,
     activeTool,
-    showPheromones,
+    digBrush,
+    foodKind,
+    overlayMode,
+    redLightMode,
+    showChamberLabels,
+    cameraPreset,
     previewMode,
     onInteract,
+    onExitFollow,
   };
 
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const controlsRef = useRef<OrbitControls | null>(null);
+  // Smooth camera transition targets
+  const camGoalPos = useRef<THREE.Vector3 | null>(null);
+  const camGoalTarget = useRef<THREE.Vector3 | null>(null);
 
-  // Respond to camera reset / angle toggle
   useEffect(() => {
-    const cam = cameraRef.current;
-    const ctrl = controlsRef.current;
-    if (!cam || !ctrl) return;
-    if (previewMode) {
-      cam.position.set(4.5, 2.8, 16.2);
-      ctrl.target.set(0, -0.3, 0);
-    } else if (cameraAnglePreset === 'front') {
-      cam.position.set(0, 0.4, 15.8);
-      ctrl.target.set(0, -0.2, 0);
-    } else {
-      cam.position.set(4.8, 3.0, 15.6);
-      ctrl.target.set(0, -0.2, 0);
+    if (previewMode) return;
+    if (cameraPreset === 'diorama') {
+      camGoalPos.current = new THREE.Vector3(4.6, 2.8, 16.2);
+      camGoalTarget.current = new THREE.Vector3(0, -0.35, 0);
+    } else if (cameraPreset === 'cutaway') {
+      camGoalPos.current = new THREE.Vector3(0, 0.15, 16.4);
+      camGoalTarget.current = new THREE.Vector3(0, -0.25, 0);
+    } else if (cameraPreset === 'surface') {
+      camGoalPos.current = new THREE.Vector3(2.4, 5.2, 8.8);
+      camGoalTarget.current = new THREE.Vector3(0, 2.9, 0);
+    } else if (cameraPreset === 'queen') {
+      const qc = engine.chambers[0];
+      const wp = qc ? gridToWorld(qc.x, qc.y, 0) : new THREE.Vector3(0, -2.2, 0);
+      camGoalPos.current = new THREE.Vector3(wp.x + 0.6, wp.y + 0.4, 5.8);
+      camGoalTarget.current = new THREE.Vector3(wp.x, wp.y, 0);
+    } else if (cameraPreset === 'follow') {
+      camGoalPos.current = null;
+      camGoalTarget.current = null;
     }
-    ctrl.update();
-  }, [cameraResetNonce, cameraAnglePreset, previewMode]);
+  }, [cameraPreset, cameraPresetNonce, previewMode, engine]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    // Scene setup
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(previewMode ? 0xf4f3f1 : 0xefeeec);
+    scene.background = new THREE.Color(previewMode ? 0x16181c : 0x111317);
+    scene.fog = new THREE.FogExp2(previewMode ? 0x16181c : 0x111317, 0.014);
 
     const width = container.clientWidth || 960;
     const height = container.clientHeight || 600;
 
-    const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
-    if (previewMode) {
-      camera.position.set(4.6, 2.8, 16.4);
-    } else {
-      camera.position.set(3.8, 2.2, 15.6);
-    }
-    cameraRef.current = camera;
+    const camera = new THREE.PerspectiveCamera(35, width / height, 0.1, 120);
+    camera.position.set(previewMode ? 4.4 : 4.2, previewMode ? 2.6 : 2.5, previewMode ? 16.2 : 16.0);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.12;
     container.appendChild(renderer.domElement);
+
+    // Procedural Studio IBL Environment (gives glass, brass, honeydew, and ant chitin crisp highlights!)
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    roomEnv.dispose();
+    pmremGenerator.dispose();
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.07;
-    controls.target.set(0, -0.2, 0);
-    controls.minDistance = 8.5;
+    controls.dampingFactor = 0.065;
+    controls.target.set(0, -0.3, 0);
+    controls.minDistance = 2.6;
     controls.maxDistance = 26;
-    controls.maxPolarAngle = Math.PI * 0.62;
-    controls.minPolarAngle = Math.PI * 0.22;
+    controls.maxPolarAngle = Math.PI * 0.64;
+    controls.minPolarAngle = Math.PI * 0.18;
     controls.enablePan = !previewMode;
     controls.autoRotate = previewMode;
-    controls.autoRotateSpeed = 0.7;
-    controlsRef.current = controls;
+    controls.autoRotateSpeed = 0.65;
 
-    // Lighting — warm laboratory daylight
-    const ambientLight = new THREE.AmbientLight(0xfffaf2, 0.85);
-    scene.add(ambientLight);
+    // Cancel camera lerp or macro follow if user manually drags orbit controls
+    const onControlStart = () => {
+      camGoalPos.current = null;
+      camGoalTarget.current = null;
+      if (propsRef.current.cameraPreset === 'follow') {
+        propsRef.current.onExitFollow?.();
+      }
+    };
+    controls.addEventListener('start', onControlStart);
 
-    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0xc7b59d, 0.55);
+    // --- LIGHTING RIG (Studio Daylight + Entomology Red Observation Lamp) ---
+    const hemiLight = new THREE.HemisphereLight(0xf6f4ee, 0x3b2d22, 0.68);
     scene.add(hemiLight);
 
-    const sunLight = new THREE.DirectionalLight(0xfff4df, 1.35);
-    sunLight.position.set(8, 14, 12);
+    const sunLight = new THREE.DirectionalLight(0xfff1d6, 2.05);
+    sunLight.position.set(8, 13, 12);
     sunLight.castShadow = true;
-    sunLight.shadow.mapSize.width = 1024;
-    sunLight.shadow.mapSize.height = 1024;
+    sunLight.shadow.mapSize.set(1024, 1024);
+    sunLight.shadow.camera.near = 2;
+    sunLight.shadow.camera.far = 38;
+    sunLight.shadow.camera.left = -12;
+    sunLight.shadow.camera.right = 12;
+    sunLight.shadow.camera.top = 10;
+    sunLight.shadow.camera.bottom = -10;
+    sunLight.shadow.bias = -0.0005;
     scene.add(sunLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.45);
-    fillLight.position.set(-10, 4, 8);
-    scene.add(fillLight);
+    const rimLight = new THREE.DirectionalLight(0xc2d8ff, 0.65);
+    rimLight.position.set(-11, 5, 6);
+    scene.add(rimLight);
 
-    // Subtle studio floor shadow plane
-    const deskGeo = new THREE.PlaneGeometry(50, 50);
-    const deskMat = new THREE.ShadowMaterial({ opacity: 0.14 });
+    const cavityFill = new THREE.PointLight(0xffdfb8, 1.35, 22, 1.4);
+    cavityFill.position.set(0, 0.5, 5.2);
+    scene.add(cavityFill);
+
+    // Red-spectrum entomology observation lamp (enabled in Red Lab Light mode!)
+    const redLamp = new THREE.SpotLight(0xff261b, 0, 28, Math.PI * 0.42, 0.55, 1.2);
+    redLamp.position.set(0, 4.5, 9.5);
+    scene.add(redLamp);
+    scene.add(redLamp.target);
+
+    // Subtle dark slate laboratory workbench tabletop receiving real shadows
+    const deskGeo = new THREE.PlaneGeometry(70, 70);
+    const deskMat = new THREE.MeshStandardMaterial({
+      color: 0x161920,
+      roughness: 0.78,
+      metalness: 0.12,
+    });
     const deskMesh = new THREE.Mesh(deskGeo, deskMat);
     deskMesh.rotation.x = -Math.PI / 2;
-    deskMesh.position.y = -WORLD_H / 2 - 0.52;
+    deskMesh.position.y = -WORLD_H / 2 - 0.88;
     deskMesh.receiveShadow = true;
     scene.add(deskMesh);
 
-    // Group for the whole terrarium
     const terrariumGroup = new THREE.Group();
     scene.add(terrariumGroup);
 
-    // 1. Wooden lab plinth base
-    const baseMat = new THREE.MeshStandardMaterial({
-      color: 0xd6c7b2,
-      roughness: 0.72,
-      metalness: 0.05,
-    });
-    const baseMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(WORLD_W + 0.6, 0.5, WORLD_D + 0.6),
-      baseMat
-    );
-    baseMesh.position.set(0, -WORLD_H / 2 - 0.26, 0);
-    baseMesh.castShadow = true;
-    baseMesh.receiveShadow = true;
-    terrariumGroup.add(baseMesh);
+    // --- 1. MUSEUM WALNUT & GLASS ENCLOSURE + BOTANICAL DIORAMA ---
+    const enclosure = buildTerrariumEnclosure(propsRef.current.engine);
+    terrariumGroup.add(enclosure.group);
 
-    // Thin anodized lab rim around base
-    const rimMat = new THREE.MeshStandardMaterial({
-      color: 0x3f4352,
-      roughness: 0.4,
-      metalness: 0.55,
-    });
-    const bottomRim = new THREE.Mesh(
-      new THREE.BoxGeometry(WORLD_W + 0.16, 0.12, WORLD_D + 0.16),
-      rimMat
-    );
-    bottomRim.position.set(0, -WORLD_H / 2 + 0.02, 0);
-    terrariumGroup.add(bottomRim);
+    // --- 2. VOLUMETRIC 3D SOIL & MARCHING SQUARES TUNNEL WALLS ---
+    const soilPainter = new SoilTexturePainter();
 
-    // 2. Soil Canvases (front cutaway + recessed back cavity + pheromone overlay)
-    const soilTexW = GRID_W * 3;
-    const soilTexH = GRID_H * 3;
-    const frontCanvas = document.createElement('canvas');
-    frontCanvas.width = soilTexW;
-    frontCanvas.height = soilTexH;
-    const frontCtx = frontCanvas.getContext('2d')!;
-    const frontTexture = new THREE.CanvasTexture(frontCanvas);
-    frontTexture.colorSpace = THREE.SRGBColorSpace;
-    frontTexture.minFilter = THREE.LinearFilter;
-    frontTexture.magFilter = THREE.LinearFilter;
-
-    const backCanvas = document.createElement('canvas');
-    backCanvas.width = soilTexW;
-    backCanvas.height = soilTexH;
-    const backCtx = backCanvas.getContext('2d')!;
-    const backTexture = new THREE.CanvasTexture(backCanvas);
-    backTexture.colorSpace = THREE.SRGBColorSpace;
-
-    const pheroCanvas = document.createElement('canvas');
-    pheroCanvas.width = GRID_W;
-    pheroCanvas.height = GRID_H;
-    const pheroCtx = pheroCanvas.getContext('2d')!;
-    const pheroTexture = new THREE.CanvasTexture(pheroCanvas);
-    pheroTexture.minFilter = THREE.LinearFilter;
-    pheroTexture.magFilter = THREE.LinearFilter;
-
-    // Precompute deterministic grain noise so soil texture stays crisp & stable across redraws
-    const grainNoise = new Float32Array(GRID_W * GRID_H);
-    const pebbleNoise = new Float32Array(GRID_W * GRID_H);
-    for (let i = 0; i < GRID_W * GRID_H; i++) {
-      grainNoise[i] = (Math.sin(i * 12.9898) * 43758.5453) % 1;
-      pebbleNoise[i] = (Math.sin(i * 78.233 + 1.7) * 24634.6345) % 1;
-    }
-
-    // Back recessed earth wall
-    const backWallGeo = new THREE.PlaneGeometry(WORLD_W - 0.08, WORLD_H - 0.08);
+    // Recessed subterranean back earth wall
     const backWallMat = new THREE.MeshStandardMaterial({
-      map: backTexture,
+      map: soilPainter.backTexture,
+      bumpMap: soilPainter.bumpTexture,
+      bumpScale: 0.06,
       transparent: true,
-      roughness: 0.95,
+      roughness: 0.96,
       metalness: 0.0,
     });
-    const backWallMesh = new THREE.Mesh(backWallGeo, backWallMat);
-    backWallMesh.position.set(0, 0, -WORLD_D * 0.44);
+    const backWallMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(WORLD_W - 0.08, WORLD_H - 0.08),
+      backWallMat
+    );
+    backWallMesh.position.set(0, 0, -WORLD_D * 0.45);
+    backWallMesh.receiveShadow = true;
     terrariumGroup.add(backWallMesh);
 
-    // Layered cutaway soil planes (front + two parallax depth slices for 3D tunnel thickness)
-    const slicePositions = [WORLD_D * 0.44, WORLD_D * 0.24, -WORLD_D * 0.02];
-    const sliceMaterials: THREE.MeshStandardMaterial[] = [];
-    for (let s = 0; s < slicePositions.length; s++) {
-      const mat = new THREE.MeshStandardMaterial({
-        map: frontTexture,
-        transparent: true,
-        alphaTest: 0.15,
-        roughness: 0.92,
-        metalness: 0.0,
-        side: THREE.DoubleSide,
-        color: s === 0 ? 0xffffff : s === 1 ? 0xd9cfc5 : 0xb5a697,
-      });
-      sliceMaterials.push(mat);
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_W - 0.06, WORLD_H - 0.06), mat);
-      mesh.position.set(0, 0, slicePositions[s]);
-      terrariumGroup.add(mesh);
+    // True 3D extruded earthen tunnel & chamber walls (Marching Squares!)
+    // Procedural tiling granular earth albedo + bump texture so interior cave walls look like damp soil!
+    const wallTexCanvas = document.createElement('canvas');
+    wallTexCanvas.width = 256;
+    wallTexCanvas.height = 256;
+    const wtCtx = wallTexCanvas.getContext('2d')!;
+    const wtImg = wtCtx.createImageData(256, 256);
+    for (let i = 0; i < 256 * 256; i++) {
+      const n1 = Math.sin(i * 12.9898) * 43758.5453;
+      const n2 = Math.sin(i * 78.233 + 3.1) * 24634.6345;
+      const f1 = n1 - Math.floor(n1);
+      const f2 = n2 - Math.floor(n2);
+      const lum = Math.round(188 + (f1 - 0.5) * 62 + (f2 > 0.94 ? 32 : f2 < 0.06 ? -36 : 0));
+      const c = Math.max(90, Math.min(245, lum));
+      wtImg.data[i * 4] = c;
+      wtImg.data[i * 4 + 1] = Math.round(c * 0.96);
+      wtImg.data[i * 4 + 2] = Math.round(c * 0.9);
+      wtImg.data[i * 4 + 3] = 255;
     }
+    wtCtx.putImageData(wtImg, 0, 0);
+    const wallEarthTex = new THREE.CanvasTexture(wallTexCanvas);
+    wallEarthTex.wrapS = THREE.RepeatWrapping;
+    wallEarthTex.wrapT = THREE.RepeatWrapping;
+    wallEarthTex.repeat.set(1.8, 1.8);
 
-    // Side solid soil end-caps so rotating the terrarium shows solid layered dirt on left & right sides
-    const sideSoilMat = new THREE.MeshStandardMaterial({
-      color: 0xa67c52,
-      roughness: 0.94,
+    const tunnelWallMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: wallEarthTex,
+      bumpMap: wallEarthTex,
+      bumpScale: 0.08,
+      roughness: 0.96,
+      metalness: 0.0,
+      envMapIntensity: 0.16,
+      side: THREE.DoubleSide,
     });
-    const soilBodyHeight = WORLD_H * (1 - 14 / GRID_H);
-    const leftSoilCap = new THREE.Mesh(
-      new THREE.PlaneGeometry(WORLD_D * 0.9, soilBodyHeight),
-      sideSoilMat
-    );
-    leftSoilCap.rotation.y = -Math.PI / 2;
-    leftSoilCap.position.set(-WORLD_W / 2 + 0.04, -WORLD_H / 2 + soilBodyHeight / 2, 0);
-    terrariumGroup.add(leftSoilCap);
+    const tunnelWallMesh = new THREE.Mesh(new THREE.BufferGeometry(), tunnelWallMat);
+    tunnelWallMesh.receiveShadow = true;
+    terrariumGroup.add(tunnelWallMesh);
 
-    const rightSoilCap = new THREE.Mesh(
-      new THREE.PlaneGeometry(WORLD_D * 0.9, soilBodyHeight),
-      sideSoilMat
-    );
-    rightSoilCap.rotation.y = Math.PI / 2;
-    rightSoilCap.position.set(WORLD_W / 2 - 0.04, -WORLD_H / 2 + soilBodyHeight / 2, 0);
-    terrariumGroup.add(rightSoilCap);
+    // True 3D undulating top-surface terrain mesh (with growing anthill mound!)
+    const surfaceTerrainMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.0,
+    });
+    const surfaceTerrainMesh = new THREE.Mesh(new THREE.BufferGeometry(), surfaceTerrainMat);
+    surfaceTerrainMesh.receiveShadow = true;
+    terrariumGroup.add(surfaceTerrainMesh);
 
-    // Pheromone overlay plane
-    const pheroMat = new THREE.MeshBasicMaterial({
-      map: pheroTexture,
+    // Glass-pressed front stratified cutaway soil face with PBR bump map
+    const frontCutawayMat = new THREE.MeshStandardMaterial({
+      map: soilPainter.frontTexture,
+      bumpMap: soilPainter.bumpTexture,
+      bumpScale: 0.075,
       transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
+      alphaTest: 0.25,
+      roughness: 0.88,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
     });
-    const pheroMesh = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_W - 0.04, WORLD_H - 0.04), pheroMat);
-    pheroMesh.position.set(0, 0, WORLD_D * 0.465);
-    pheroMesh.visible = false;
-    terrariumGroup.add(pheroMesh);
+    const frontCutawayMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(WORLD_W - 0.06, WORLD_H - 0.06),
+      frontCutawayMat
+    );
+    frontCutawayMesh.position.set(0, 0, WORLD_D * 0.456);
+    terrariumGroup.add(frontCutawayMesh);
 
-    // Invisible raycast plane for smooth Dig / Feed / Inspect interaction
+    // Solid side soil end-caps so orbiting left/right shows rich continuous dirt
+    const sideSoilMat = new THREE.MeshStandardMaterial({
+      color: 0x8f643e,
+      roughness: 0.95,
+    });
+    const soilBodyH = WORLD_H * (1 - 22 / GRID_H);
+    const sideCapGeo = new THREE.PlaneGeometry(WORLD_D * 0.91, soilBodyH);
+    const leftSoilCap = new THREE.Mesh(sideCapGeo, sideSoilMat);
+    leftSoilCap.rotation.y = -Math.PI / 2;
+    leftSoilCap.position.set(-WORLD_W / 2 + 0.04, -WORLD_H / 2 + soilBodyH / 2, 0);
+    const rightSoilCap = new THREE.Mesh(sideCapGeo, sideSoilMat);
+    rightSoilCap.rotation.y = Math.PI / 2;
+    rightSoilCap.position.set(WORLD_W / 2 - 0.04, -WORLD_H / 2 + soilBodyH / 2, 0);
+    terrariumGroup.add(leftSoilCap, rightSoilCap);
+
+    // --- 3. SCIENTIFIC OVERLAY PLANE (Pheromone Trails / Moisture Heatmap) ---
+    const overlayCanvas = document.createElement('canvas');
+    overlayCanvas.width = GRID_W;
+    overlayCanvas.height = GRID_H;
+    const overlayCtx = overlayCanvas.getContext('2d')!;
+    const overlayTex = new THREE.CanvasTexture(overlayCanvas);
+    overlayTex.minFilter = THREE.LinearFilter;
+    overlayTex.magFilter = THREE.LinearFilter;
+
+    const overlayMat = new THREE.MeshBasicMaterial({
+      map: overlayTex,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+    const overlayMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(WORLD_W - 0.04, WORLD_H - 0.04),
+      overlayMat
+    );
+    overlayMesh.position.set(0, 0, WORLD_D * 0.472);
+    overlayMesh.visible = false;
+    terrariumGroup.add(overlayMesh);
+
+    // Invisible raycast plane for Dig / Feed / Mist / Inspect interaction
     const interactPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(WORLD_W, WORLD_H),
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    interactPlane.position.set(0, 0, WORLD_D * 0.45);
+    interactPlane.position.set(0, 0, WORLD_D * 0.46);
     terrariumGroup.add(interactPlane);
 
-    // 3. Surface Botanical Decor (Moss patches, sprouting ferns, smooth pebbles, fallen twig)
-    const decorGroup = new THREE.Group();
-    terrariumGroup.add(decorGroup);
-
-    const mossMat = new THREE.MeshStandardMaterial({ color: 0x4d7c3f, roughness: 0.88 });
-    const fernMat = new THREE.MeshStandardMaterial({
-      color: 0x3f8f47,
-      roughness: 0.65,
+    // 3D Interactive Brush Reticle Ring on the glass cutaway plane
+    const reticleGeo = new THREE.RingGeometry(0.42, 0.47, 32);
+    const reticleMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
       side: THREE.DoubleSide,
-    });
-    const pebbleMat = new THREE.MeshStandardMaterial({ color: 0x9e988e, roughness: 0.8 });
-
-    // Moss cushions along surface
-    const mossPositions = [12, 22, 31, 44, 74, 86, 98, 108];
-    for (const mx of mossPositions) {
-      const sy = propsRef.current.engine.surfaceY[mx] ?? 14;
-      const wp = gridToWorld(mx, sy, (Math.sin(mx) * 0.35));
-      const cushion = new THREE.Mesh(new THREE.SphereGeometry(0.65 + (mx % 3) * 0.18, 12, 8), mossMat);
-      cushion.scale.set(1.5, 0.35, 1.1);
-      cushion.position.set(wp.x, wp.y + 0.05, wp.z);
-      decorGroup.add(cushion);
-    }
-
-    // Sprouting ferns
-    const fernXs = [18, 41, 82, 103];
-    for (const fx of fernXs) {
-      const sy = propsRef.current.engine.surfaceY[fx] ?? 14;
-      const wp = gridToWorld(fx, sy, Math.cos(fx) * 0.25);
-      const fernCluster = new THREE.Group();
-      fernCluster.position.set(wp.x, wp.y + 0.06, wp.z);
-      for (let f = 0; f < 5; f++) {
-        const angle = (f / 5) * Math.PI * 2 + fx;
-        const frond = new THREE.Mesh(new THREE.ConeGeometry(0.16, 1.15, 5), fernMat);
-        frond.scale.set(1, 1, 0.25);
-        frond.position.set(Math.cos(angle) * 0.26, 0.45, Math.sin(angle) * 0.2);
-        frond.rotation.z = -Math.cos(angle) * 0.55;
-        frond.rotation.x = Math.sin(angle) * 0.45;
-        fernCluster.add(frond);
-      }
-      decorGroup.add(fernCluster);
-    }
-
-    // Surface pebbles
-    const pebbleXs = [27, 51, 68, 92];
-    for (const px of pebbleXs) {
-      const sy = propsRef.current.engine.surfaceY[px] ?? 14;
-      const wp = gridToWorld(px, sy, (px % 2 === 0 ? 0.22 : -0.22));
-      const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 1), pebbleMat);
-      stone.scale.set(1.3, 0.65, 1.0);
-      stone.position.set(wp.x, wp.y + 0.06, wp.z);
-      decorGroup.add(stone);
-    }
-
-    // Fungus garden mesh (shown only for Atta cephalotes)
-    const fungusGroup = new THREE.Group();
-    const fungusMat = new THREE.MeshStandardMaterial({ color: 0xe6e0c8, roughness: 0.95 });
-    for (let i = 0; i < 9; i++) {
-      const puff = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22 + (i % 3) * 0.06, 1), fungusMat);
-      puff.position.set((i - 4) * 0.14, ((i * 7) % 3 - 1) * 0.1, ((i * 11) % 3 - 1) * 0.15);
-      fungusGroup.add(puff);
-    }
-    terrariumGroup.add(fungusGroup);
-
-    // 4. Glass Terrarium Walls & Crisp Scientific Frame
-    const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
       transparent: true,
-      opacity: 0.11,
-      roughness: 0.08,
-      metalness: 0.05,
-      reflectivity: 0.85,
-      depthWrite: false,
+      opacity: 0.72,
+      depthTest: false,
     });
-    const glassBoxGeo = new THREE.BoxGeometry(WORLD_W, WORLD_H, WORLD_D);
-    const glassMesh = new THREE.Mesh(glassBoxGeo, glassMat);
-    terrariumGroup.add(glassMesh);
+    const reticleMesh = new THREE.Mesh(reticleGeo, reticleMat);
+    reticleMesh.visible = false;
+    reticleMesh.renderOrder = 25;
+    terrariumGroup.add(reticleMesh);
 
-    const edgesGeo = new THREE.EdgesGeometry(glassBoxGeo);
-    const edgesMat = new THREE.LineBasicMaterial({ color: 0x747686, transparent: true, opacity: 0.55 });
-    const glassWireframe = new THREE.LineSegments(edgesGeo, edgesMat);
-    terrariumGroup.add(glassWireframe);
+    // --- 4. ANATOMICAL GPU-ANIMATED 3D ANTS (GLB InstancedMesh) ---
+    const antRenderer = new AntInstancedRenderer();
+    terrariumGroup.add(antRenderer.group);
 
-    // 5. Instanced 3D Ants (Head, Thorax, Gaster, Carried Item)
-    const antMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.45, metalness: 0.15 });
-    const headGeo = new THREE.SphereGeometry(0.11, 8, 6);
-    const thoraxGeo = new THREE.SphereGeometry(0.095, 8, 6);
-    thoraxGeo.scale(1.3, 0.85, 0.85);
-    const gasterGeo = new THREE.SphereGeometry(0.145, 8, 6);
-    gasterGeo.scale(1.35, 0.95, 0.95);
-    const carryGeo = new THREE.SphereGeometry(0.085, 7, 6);
-    const carryMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35 });
-
-    const headInst = new THREE.InstancedMesh(headGeo, antMat, MAX_ANTS);
-    const thoraxInst = new THREE.InstancedMesh(thoraxGeo, antMat, MAX_ANTS);
-    const gasterInst = new THREE.InstancedMesh(gasterGeo, antMat, MAX_ANTS);
-    const carryInst = new THREE.InstancedMesh(carryGeo, carryMat, MAX_ANTS);
-    terrariumGroup.add(headInst, thoraxInst, gasterInst, carryInst);
-
-    // Selected Ant 3D Tracking Ring
-    const selectRingGeo = new THREE.RingGeometry(0.32, 0.4, 24);
+    // Selected Ant 3D Tracking Reticle
+    const selectRingGeo = new THREE.RingGeometry(0.36, 0.42, 32);
     const selectRingMat = new THREE.MeshBasicMaterial({
-      color: 0x0037b0,
+      color: 0x38bdf8,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       depthTest: false,
     });
     const selectRing = new THREE.Mesh(selectRingGeo, selectRingMat);
-    selectRing.renderOrder = 20;
+    selectRing.renderOrder = 22;
     terrariumGroup.add(selectRing);
 
-    // 6. Instanced Brood (eggs / larvae / pupae)
-    const broodGeo = new THREE.SphereGeometry(0.11, 8, 6);
-    broodGeo.scale(1.5, 0.85, 0.85);
-    const broodMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 });
+    // --- 5. INSTANCED BROOD (Eggs / Segmented Larvae / Silken Pupae) ---
+    const broodGeo = new THREE.CapsuleGeometry(0.068, 0.12, 6, 10);
+    broodGeo.rotateZ(Math.PI / 2);
+    const broodMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.36,
+      clearcoat: 0.45,
+    });
     const broodInst = new THREE.InstancedMesh(broodGeo, broodMat, MAX_BROOD);
     terrariumGroup.add(broodInst);
 
-    // 7. Instanced Food Drops
-    const foodGeo = new THREE.SphereGeometry(0.24, 12, 10);
-    const foodMat = new THREE.MeshStandardMaterial({
+    // --- 6. INSTANCED FOOD DROPS (Glistening Honeydew, Seeds, Protein, Leaf Cuttings) ---
+    const foodGeo = new THREE.SphereGeometry(0.24, 14, 12);
+    const foodMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
-      roughness: 0.22,
-      metalness: 0.05,
+      roughness: 0.14,
+      metalness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
     });
     const foodInst = new THREE.InstancedMesh(foodGeo, foodMat, MAX_FOOD);
     terrariumGroup.add(foodInst);
 
-    // 8. Instanced Soil & Mist Particles
-    const partGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
-    const partMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    // --- 7. INSTANCED PARTICLES (Soil Clods, Mist Droplets, Trophallaxis Nectar Glints) ---
+    const partGeo = new THREE.DodecahedronGeometry(0.11, 0);
+    const partMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.65,
+    });
     const partInst = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES);
     terrariumGroup.add(partInst);
 
-    // Helper: redraw soil canvases when soil changes or substrate changes
+    // Subtle floating studio dust motes for atmospheric macro depth
+    const moteCount = 45;
+    const motePositions = new Float32Array(moteCount * 3);
+    for (let i = 0; i < moteCount; i++) {
+      motePositions[i * 3] = (Math.random() - 0.5) * (WORLD_W + 4);
+      motePositions[i * 3 + 1] = (Math.random() - 0.5) * (WORLD_H + 3);
+      motePositions[i * 3 + 2] = (Math.random() - 0.5) * 8 + 1.5;
+    }
+    const moteGeo = new THREE.BufferGeometry();
+    moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
+    const moteMat = new THREE.PointsMaterial({
+      color: 0xfef3c7,
+      size: 0.055,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    });
+    const dustMotes = new THREE.Points(moteGeo, moteMat);
+    scene.add(dustMotes);
+
+    // --- HELPER: Rebuild 3D soil textures & Marching Squares geometry ---
     let lastSubstrate = '';
-    const redrawSoilTextures = (eng: AntColonyEngine) => {
+    let lastTerrainVersion = -1;
+    let lastSurfaceDirty = true;
+
+    const rebuildSoilVisuals = (eng: AntColonyEngine) => {
       const sub = SUBSTRATE_MAP[eng.substrateId];
       lastSubstrate = eng.substrateId;
-      sideSoilMat.color.setHex(sub.strataColors[1]);
-      mossMat.color.setHex(sub.mossColor);
+      sideSoilMat.color.setHex(sub.strataColors[2]);
+      enclosure.mossMat.color.setHex(sub.mossColor);
 
-      const strata = sub.strataColors.map(hexToRgb);
-      const cavityRgb = hexToRgb(sub.cavityColor);
-      const pebbleRgb = hexToRgb(sub.pebbleColor);
-
-      const fImg = frontCtx.createImageData(soilTexW, soilTexH);
-      const bImg = backCtx.createImageData(soilTexW, soilTexH);
-      const fd = fImg.data;
-      const bd = bImg.data;
-
-      for (let gy = 0; gy < GRID_H; gy++) {
-        const depthNorm = Math.max(0, (gy - 14) / (GRID_H - 14));
-        const stratumPos = depthNorm * (strata.length - 1);
-        const sIdx = Math.min(strata.length - 2, Math.floor(stratumPos));
-        const sFrac = stratumPos - sIdx;
-        const baseRgb = lerpColor(strata[sIdx], strata[sIdx + 1], sFrac);
-
-        for (let gx = 0; gx < GRID_W; gx++) {
-          const idx = gy * GRID_W + gx;
-          const isSolid = eng.soil[idx] === 1;
-          const surfY = eng.surfaceY[gx];
-          const isBelowSurface = gy >= Math.floor(surfY);
-
-          const grain = (Math.abs(grainNoise[idx]) - 0.5) * 22;
-          const isPebble = Math.abs(pebbleNoise[idx]) > 0.965 && gy > surfY + 4;
-
-          // Edge darkening around carved tunnels for 3D cutaway depth
-          let nearAir = false;
-          if (isSolid && gx > 1 && gx < GRID_W - 2 && gy > 1 && gy < GRID_H - 2) {
-            if (
-              eng.soil[idx - 1] === 0 ||
-              eng.soil[idx + 1] === 0 ||
-              eng.soil[idx - GRID_W] === 0 ||
-              eng.soil[idx + GRID_W] === 0
-            ) {
-              nearAir = true;
-            }
-          }
-
-          let fr = baseRgb[0] + grain;
-          let fg = baseRgb[1] + grain;
-          let fb = baseRgb[2] + grain;
-          if (isPebble) {
-            fr = pebbleRgb[0];
-            fg = pebbleRgb[1];
-            fb = pebbleRgb[2];
-          } else if (gy <= Math.floor(surfY) + 1 && isSolid) {
-            // Thin organic topsoil rim
-            fr *= 0.76;
-            fg *= 0.82;
-            fb *= 0.68;
-          } else if (nearAir) {
-            fr *= 0.72;
-            fg *= 0.7;
-            fb *= 0.68;
-          }
-
-          const br = cavityRgb[0] + grain * 0.55;
-          const bg = cavityRgb[1] + grain * 0.55;
-          const bb = cavityRgb[2] + grain * 0.55;
-
-          // Fill 3x3 block in texture
-          for (let py = 0; py < 3; py++) {
-            const ty = gy * 3 + py;
-            for (let px = 0; px < 3; px++) {
-              const tx = gx * 3 + px;
-              const pOff = (ty * soilTexW + tx) * 4;
-
-              if (isSolid) {
-                fd[pOff] = Math.max(0, Math.min(255, fr));
-                fd[pOff + 1] = Math.max(0, Math.min(255, fg));
-                fd[pOff + 2] = Math.max(0, Math.min(255, fb));
-                fd[pOff + 3] = 255;
-              } else {
-                fd[pOff + 3] = 0;
-              }
-
-              if (isBelowSurface) {
-                bd[pOff] = Math.max(0, Math.min(255, br));
-                bd[pOff + 1] = Math.max(0, Math.min(255, bg));
-                bd[pOff + 2] = Math.max(0, Math.min(255, bb));
-                bd[pOff + 3] = 255;
-              } else {
-                bd[pOff + 3] = 0;
-              }
-            }
-          }
-        }
-      }
-
-      frontCtx.putImageData(fImg, 0, 0);
-      backCtx.putImageData(bImg, 0, 0);
-      frontTexture.needsUpdate = true;
-      backTexture.needsUpdate = true;
+      soilPainter.paint(eng);
       eng.soilDirty = false;
+
+      if (lastTerrainVersion !== eng.terrainVersion) {
+        lastTerrainVersion = eng.terrainVersion;
+        const nextWalls = buildVolumetricTunnelGeometry(eng);
+        tunnelWallMesh.geometry.dispose();
+        tunnelWallMesh.geometry = nextWalls;
+      }
+
+      if (eng.surfaceDirty || lastSurfaceDirty) {
+        eng.surfaceDirty = false;
+        lastSurfaceDirty = false;
+        const nextSurf = buildSurfaceTerrainGeometry(eng);
+        surfaceTerrainMesh.geometry.dispose();
+        surfaceTerrainMesh.geometry = nextSurf;
+      }
     };
 
-    const redrawPheromones = (eng: AntColonyEngine) => {
-      const img = pheroCtx.createImageData(GRID_W, GRID_H);
+    const paintScientificOverlay = (eng: AntColonyEngine, mode: OverlayMode) => {
+      const img = overlayCtx.createImageData(GRID_W, GRID_H);
       const d = img.data;
-      for (let i = 0; i < GRID_W * GRID_H; i++) {
-        const fp = eng.foodPheromone[i];
-        const hp = eng.homePheromone[i];
-        if (fp > 0.02 || hp > 0.02) {
-          const p = i * 4;
-          if (fp >= hp * 0.8) {
-            // Amber foraging scent
-            d[p] = 202;
-            d[p + 1] = 138;
-            d[p + 2] = 4;
-            d[p + 3] = Math.min(220, Math.floor(fp * 240));
-          } else {
-            // Cobalt home/exploration scent
-            d[p] = 29;
-            d[p + 1] = 78;
-            d[p + 2] = 216;
-            d[p + 3] = Math.min(185, Math.floor(hp * 200));
+      if (mode === 'pheromones') {
+        for (let i = 0; i < GRID_W * GRID_H; i++) {
+          const fp = eng.foodPheromone[i];
+          const hp = eng.homePheromone[i];
+          const ap = eng.alarmPheromone[i];
+          const bp = eng.broodPheromone[i];
+          const maxV = Math.max(fp, hp, ap, bp);
+          if (maxV > 0.025) {
+            const p = i * 4;
+            if (ap >= fp && ap >= hp && ap > 0.05) {
+              // Crimson alarm pheromone
+              d[p] = 244;
+              d[p + 1] = 63;
+              d[p + 2] = 94;
+              d[p + 3] = Math.min(235, Math.floor(ap * 255));
+            } else if (fp >= hp * 0.72) {
+              // Glowing amber foraging trail
+              d[p] = 245;
+              d[p + 1] = 158;
+              d[p + 2] = 11;
+              d[p + 3] = Math.min(225, Math.floor(fp * 250));
+            } else if (bp > hp) {
+              // Violet brood care pheromone
+              d[p] = 168;
+              d[p + 1] = 85;
+              d[p + 2] = 247;
+              d[p + 3] = Math.min(185, Math.floor(bp * 210));
+            } else {
+              // Cyan-cobalt home navigation scent
+              d[p] = 56;
+              d[p + 1] = 189;
+              d[p + 2] = 248;
+              d[p + 3] = Math.min(175, Math.floor(hp * 200));
+            }
           }
         }
+      } else if (mode === 'moisture') {
+        for (let i = 0; i < GRID_W * GRID_H; i++) {
+          if (eng.soil[i] < 0.45) continue;
+          const m = eng.moisture[i]; // 0.15 .. 0.98
+          const p = i * 4;
+          // False-color hygrometer ramp: dry amber -> optimal emerald -> wet cyan-blue
+          if (m < 0.5) {
+            const t = Math.max(0, (m - 0.15) / 0.35);
+            d[p] = Math.round(217 * (1 - t) + 34 * t);
+            d[p + 1] = Math.round(119 * (1 - t) + 197 * t);
+            d[p + 2] = Math.round(6 * (1 - t) + 94 * t);
+          } else {
+            const t = Math.min(1, (m - 0.5) / 0.45);
+            d[p] = Math.round(34 * (1 - t) + 14 * t);
+            d[p + 1] = Math.round(197 * (1 - t) + 165 * t);
+            d[p + 2] = Math.round(94 * (1 - t) + 233 * t);
+          }
+          d[p + 3] = 120;
+        }
       }
-      pheroCtx.putImageData(img, 0, 0);
-      pheroTexture.needsUpdate = true;
+      overlayCtx.putImageData(img, 0, 0);
+      overlayTex.needsUpdate = true;
     };
 
-    // Pointer interaction for Dig / Feed / Inspect
+    // --- POINTER INTERACTION (Dig / Feed / Mist / Inspect) ---
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
     let isCarving = false;
 
-    const getGridHit = (clientX: number, clientY: number): { gx: number; gy: number } | null => {
+    const getHitPoint = (
+      clientX: number,
+      clientY: number
+    ): { gx: number; gy: number; wx: number; wy: number } | null => {
       const rect = renderer.domElement.getBoundingClientRect();
       pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointerNdc, camera);
       const hits = raycaster.intersectObject(interactPlane);
       if (hits.length > 0) {
-        return worldToGrid(hits[0].point.x, hits[0].point.y);
+        const pt = hits[0].point;
+        const { gx, gy } = worldToGrid(pt.x, pt.y);
+        return { gx, gy, wx: pt.x, wy: pt.y };
       }
       return null;
     };
 
     const handlePointerDown = (e: PointerEvent) => {
       if (propsRef.current.previewMode) return;
-      if (e.button !== 0 || e.shiftKey) return; // Right-click / shift-drag orbits freely
+      if (e.button !== 0 || e.shiftKey) return;
 
-      const hit = getGridHit(e.clientX, e.clientY);
+      const hit = getHitPoint(e.clientX, e.clientY);
       if (!hit) return;
 
-      const { engine: eng, activeTool: tool, onInteract: cb } = propsRef.current;
+      const {
+        engine: eng,
+        activeTool: tool,
+        digBrush: brush,
+        foodKind: fKind,
+        onInteract: cb,
+      } = propsRef.current;
 
       if (tool === 'dig') {
         controls.enabled = false;
         isCarving = true;
-        eng.carveAt(hit.gx, hit.gy, 4.3, true);
+        const rad = brush === 'chamber' ? 7.8 : 4.2;
+        eng.carveAt(hit.gx, hit.gy, rad, true);
         cb?.();
       } else if (tool === 'feed') {
-        eng.dropFoodAt(hit.gx, hit.gy, 'honeydew');
+        eng.dropFoodAt(hit.gx, hit.gy, fKind);
+        cb?.();
+      } else if (tool === 'mist') {
+        eng.mistAt(hit.gx);
         cb?.();
       } else if (tool === 'inspect') {
         const found = eng.selectAntNear(hit.gx, hit.gy);
@@ -614,10 +601,36 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
     };
 
     const handlePointerMove = (e: PointerEvent) => {
-      if (!isCarving || propsRef.current.previewMode) return;
-      const hit = getGridHit(e.clientX, e.clientY);
-      if (hit) {
-        propsRef.current.engine.carveAt(hit.gx, hit.gy, 3.6, false);
+      if (propsRef.current.previewMode) return;
+      const hit = getHitPoint(e.clientX, e.clientY);
+
+      if (hit && propsRef.current.activeTool !== 'inspect') {
+        reticleMesh.visible = true;
+        reticleMesh.position.set(hit.wx, hit.wy, WORLD_D * 0.478);
+        if (propsRef.current.activeTool === 'dig') {
+          reticleMat.color.setHex(0xf59e0b);
+          const s = propsRef.current.digBrush === 'chamber' ? 1.55 : 0.85;
+          reticleMesh.scale.setScalar(s);
+        } else if (propsRef.current.activeTool === 'feed') {
+          reticleMat.color.setHex(
+            propsRef.current.foodKind === 'leaf'
+              ? 0x4ade80
+              : propsRef.current.foodKind === 'protein'
+                ? 0xfb7185
+                : 0xfbbf24
+          );
+          reticleMesh.scale.setScalar(0.7);
+        } else {
+          reticleMat.color.setHex(0x38bdf8);
+          reticleMesh.scale.setScalar(1.35);
+        }
+      } else {
+        reticleMesh.visible = false;
+      }
+
+      if (isCarving && hit) {
+        const rad = propsRef.current.digBrush === 'chamber' ? 6.8 : 3.8;
+        propsRef.current.engine.carveAt(hit.gx, hit.gy, rad, false);
         propsRef.current.onInteract?.();
       }
     };
@@ -629,11 +642,15 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       }
     };
 
+    const handlePointerLeave = () => {
+      reticleMesh.visible = false;
+    };
+
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('pointerleave', handlePointerLeave);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
 
-    // Resize observer
     const resizeObserver = new ResizeObserver(() => {
       const w = container.clientWidth;
       const h = container.clientHeight;
@@ -645,202 +662,227 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
     });
     resizeObserver.observe(container);
 
-    // Reusable transform helpers
+    // --- MAIN ANIMATION LOOP ---
     const dummy = new THREE.Object3D();
     const colorTmp = new THREE.Color();
+    const projVec = new THREE.Vector3();
     let lastTime = performance.now();
     let rafId = 0;
-    let pheroFrame = 0;
+    let overlayFrame = 0;
+    let labelFrame = 0;
+    let redBlend = 0;
+    const bgNormal = new THREE.Color(previewMode ? 0x16181c : 0x111317);
+    const bgRed = new THREE.Color(0x140405);
+    const bgCur = bgNormal.clone();
+    const sunNormalCol = new THREE.Color(0xfff1d6);
+    const sunRedCol = new THREE.Color(0xff281c);
+    const hemiSkyNormal = new THREE.Color(0xf6f4ee);
+    const hemiSkyRed = new THREE.Color(0x7a1210);
+    const hemiGndNormal = new THREE.Color(0x3b2d22);
+    const hemiGndRed = new THREE.Color(0x1f0505);
 
     const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
-      const realDt = Math.min((now - lastTime) / 1000, 0.05);
+      const realDt = Math.max(0, Math.min((now - lastTime) / 1000, 0.045));
       lastTime = now;
 
-      const { engine: eng, speed: spd, showPheromones: showPhero } = propsRef.current;
+      const {
+        engine: eng,
+        speed: spd,
+        overlayMode: ovMode,
+        redLightMode: isRed,
+        showChamberLabels: showLabels,
+        cameraPreset: preset,
+        previewMode: isPrev,
+      } = propsRef.current;
 
-      // Step simulation
+      // 1. Step simulation
       eng.step(realDt, spd);
 
-      // Update soil texture if dirty or substrate changed
-      if (eng.soilDirty || lastSubstrate !== eng.substrateId) {
-        redrawSoilTextures(eng);
+      // 2. Rebuild volumetric 3D soil & textures when modified
+      if (eng.soilDirty || lastSubstrate !== eng.substrateId || lastTerrainVersion !== eng.terrainVersion) {
+        rebuildSoilVisuals(eng);
       }
 
-      // Update species material & fungus garden visibility
-      const spec = SPECIES_MAP[eng.speciesId];
-      antMat.color.setHex(spec.antColor);
-      const fungusChamber = eng.chambers.find((c) => c.kind === 'fungus');
-      if (spec.hasFungusGarden && fungusChamber) {
-        fungusGroup.visible = true;
-        const fp = gridToWorld(fungusChamber.x, fungusChamber.y + 1, 0);
-        fungusGroup.position.copy(fp);
-      } else {
-        fungusGroup.visible = false;
-      }
-
-      // Daylight cycle subtle sun movement
+      // 3. Circadian daylight + authentic Red-Spectrum Entomology Darkroom Lamp
+      redBlend += ((isRed ? 1 : 0) - redBlend) * Math.min(1, realDt * 6);
       const sunAngle = ((eng.timeOfDayHours - 6) / 12) * Math.PI;
+      const daylight = Math.max(0.28, Math.sin(sunAngle) * 0.72 + 0.45);
       sunLight.position.set(
         Math.cos(sunAngle) * 12,
-        Math.max(4, Math.sin(sunAngle) * 14 + 4),
+        Math.max(5, Math.sin(sunAngle) * 14 + 4),
         11
       );
+      // Key fix: dim RoomEnvironment IBL in Red Lab mode so white IBL doesn't wash out crimson lighting!
+      scene.environmentIntensity = THREE.MathUtils.lerp(0.88, 0.05, redBlend);
+      bgCur.copy(bgNormal).lerp(bgRed, redBlend);
+      (scene.background as THREE.Color).copy(bgCur);
+      if (scene.fog instanceof THREE.FogExp2) scene.fog.color.copy(bgCur);
 
-      // Pheromone overlay
-      pheroMesh.visible = showPhero;
-      if (showPhero && ++pheroFrame % 3 === 0) {
-        redrawPheromones(eng);
+      sunLight.color.copy(sunNormalCol).lerp(sunRedCol, redBlend);
+      sunLight.intensity = THREE.MathUtils.lerp(2.1 * daylight, 1.15, redBlend);
+      hemiLight.color.copy(hemiSkyNormal).lerp(hemiSkyRed, redBlend);
+      hemiLight.groundColor.copy(hemiGndNormal).lerp(hemiGndRed, redBlend);
+      hemiLight.intensity = THREE.MathUtils.lerp(0.62 * daylight + 0.16, 0.42, redBlend);
+      rimLight.intensity = THREE.MathUtils.lerp(0.6, 0.02, redBlend);
+      cavityFill.color.setHex(redBlend > 0.35 ? 0xff2216 : 0xffdfb8);
+      cavityFill.intensity = THREE.MathUtils.lerp(1.25, 3.8, redBlend);
+      redLamp.intensity = redBlend * 38;
+
+      // 4. Living 3D Fungus Garden for Atta cephalotes
+      const spec = SPECIES_MAP[eng.speciesId];
+      const fungusChamber = eng.chambers.find((c) => c.kind === 'fungus');
+      if (spec.hasFungusGarden && fungusChamber) {
+        enclosure.fungusGroup.visible = true;
+        const fp = gridToWorld(fungusChamber.x, fungusChamber.y + 1.2, 0);
+        enclosure.fungusGroup.position.copy(fp);
+        const fScale = 0.6 + (eng.fungusBiomassPct / 100) * 0.65;
+        enclosure.fungusGroup.scale.setScalar(fScale);
+      } else {
+        enclosure.fungusGroup.visible = false;
       }
 
-      // Update Instanced Ants
-      const antCount = Math.min(eng.ants.length, MAX_ANTS);
-      headInst.count = antCount;
-      thoraxInst.count = antCount;
-      gasterInst.count = antCount;
-      carryInst.count = antCount;
+      // 5. Scientific Overlays (Pheromones / Moisture Heatmap)
+      overlayMesh.visible = ovMode !== 'none';
+      if (ovMode !== 'none' && ++overlayFrame % 3 === 0) {
+        paintScientificOverlay(eng, ovMode);
+      }
 
-      let selectedFound = false;
+      // 6. Update Anatomical GPU-Animated 3D Ants
+      const { selectedPos, selectedScale } = antRenderer.update(eng);
+      if (selectedPos && !isPrev) {
+        selectRing.visible = true;
+        selectRing.position.set(selectedPos.x, selectedPos.y, selectedPos.z + 0.14);
+        const pulse = 1 + Math.sin(now * 0.007) * 0.09;
+        selectRing.scale.setScalar(pulse * selectedScale);
+      } else {
+        selectRing.visible = false;
+      }
 
-      for (let i = 0; i < antCount; i++) {
-        const ant = eng.ants[i];
-        const scale =
-          ant.caste === 'queen'
-            ? spec.queenScale
-            : ant.caste === 'major'
-              ? spec.majorScale
-              : spec.minorScale;
-        const wp = gridToWorld(ant.x, ant.y, ant.z);
-        const worldAngle = -ant.angle; // invert Y for Three.js up-axis
-        const bob = Math.sin(ant.legPhase) * 0.015;
-
-        const dirX = Math.cos(worldAngle);
-        const dirY = Math.sin(worldAngle);
-
-        // Thorax (center)
-        dummy.position.set(wp.x, wp.y + bob, wp.z);
-        dummy.rotation.set(0, 0, worldAngle);
-        dummy.scale.setScalar(scale);
-        dummy.updateMatrix();
-        thoraxInst.setMatrixAt(i, dummy.matrix);
-
-        // Head (front)
-        dummy.position.set(wp.x + dirX * 0.17 * scale, wp.y + dirY * 0.17 * scale + bob, wp.z);
-        dummy.scale.setScalar(scale * (ant.caste === 'major' ? 1.18 : 1.0));
-        dummy.updateMatrix();
-        headInst.setMatrixAt(i, dummy.matrix);
-
-        // Gaster (rear)
-        dummy.position.set(wp.x - dirX * 0.21 * scale, wp.y - dirY * 0.21 * scale + bob, wp.z);
-        dummy.scale.setScalar(scale * (ant.caste === 'queen' ? 1.25 : 1.0));
-        dummy.updateMatrix();
-        gasterInst.setMatrixAt(i, dummy.matrix);
-
-        // Carried item
-        if (ant.carrying !== 'none') {
-          dummy.position.set(wp.x + dirX * 0.29 * scale, wp.y + dirY * 0.29 * scale + bob, wp.z);
-          dummy.scale.setScalar(scale * 0.95);
-          dummy.updateMatrix();
-          carryInst.setMatrixAt(i, dummy.matrix);
-          if (ant.carrying === 'honeydew') colorTmp.setHex(0xca8a04);
-          else if (ant.carrying === 'seed') colorTmp.setHex(0xeab308);
-          else colorTmp.setHex(SUBSTRATE_MAP[eng.substrateId].strataColors[1]);
-          carryInst.setColorAt(i, colorTmp);
-        } else {
-          dummy.scale.setScalar(0.0001);
-          dummy.updateMatrix();
-          carryInst.setMatrixAt(i, dummy.matrix);
-        }
-
-        if (!propsRef.current.previewMode && ant.id === eng.selectedAntId) {
-          selectedFound = true;
-          selectRing.position.set(wp.x, wp.y, wp.z + 0.12);
-          const pulse = 1 + Math.sin(now * 0.006) * 0.08;
-          selectRing.scale.setScalar(pulse * scale);
+      // 7. Smooth Camera Presets & Macro Follow-Cam!
+      if (!isPrev) {
+        if (preset === 'follow' && selectedPos) {
+          const desiredTarget = selectedPos;
+          const desiredPos = new THREE.Vector3(
+            selectedPos.x + 0.35,
+            selectedPos.y + 0.3,
+            selectedPos.z + 3.4
+          );
+          const lerpAlpha = Math.min(1, realDt * 4.5);
+          controls.target.lerp(desiredTarget, lerpAlpha);
+          camera.position.lerp(desiredPos, lerpAlpha);
+        } else if (camGoalPos.current && camGoalTarget.current) {
+          const lerpAlpha = Math.min(1, realDt * 5.2);
+          camera.position.lerp(camGoalPos.current, lerpAlpha);
+          controls.target.lerp(camGoalTarget.current, lerpAlpha);
+          if (camera.position.distanceTo(camGoalPos.current) < 0.05) {
+            camGoalPos.current = null;
+            camGoalTarget.current = null;
+          }
         }
       }
 
-      headInst.instanceMatrix.needsUpdate = true;
-      thoraxInst.instanceMatrix.needsUpdate = true;
-      gasterInst.instanceMatrix.needsUpdate = true;
-      carryInst.instanceMatrix.needsUpdate = true;
-      if (carryInst.instanceColor) carryInst.instanceColor.needsUpdate = true;
-      selectRing.visible = selectedFound && !propsRef.current.previewMode;
-
-      // Update Brood
-      const broodCount = Math.min(eng.brood.length, MAX_BROOD);
-      broodInst.count = broodCount;
-      for (let i = 0; i < broodCount; i++) {
+      // 8. Update Instanced Brood (eggs, larvae, pupae)
+      let bIdx = 0;
+      for (let i = 0; i < eng.brood.length && bIdx < MAX_BROOD; i++) {
         const b = eng.brood[i];
+        if (b.carriedByAntId !== null) continue; // rendered in carrying ant's mandibles!
         const wp = gridToWorld(b.x, b.y, b.z);
         dummy.position.set(wp.x, wp.y, wp.z);
-        dummy.rotation.set(0, 0, (b.id % 5) * 0.4);
-        const s = b.stage === 'egg' ? 0.55 : b.stage === 'larva' ? 0.85 : 1.05;
+        dummy.rotation.set(0.2, (b.id % 7) * 0.35, (b.id % 5) * 0.4);
+        const s = b.stage === 'egg' ? 0.52 : b.stage === 'larva' ? 0.88 : 1.12;
         dummy.scale.setScalar(s);
         dummy.updateMatrix();
-        broodInst.setMatrixAt(i, dummy.matrix);
+        broodInst.setMatrixAt(bIdx, dummy.matrix);
         colorTmp.setHex(
-          b.stage === 'egg' ? 0xfafaf9 : b.stage === 'larva' ? 0xf5ecd7 : 0xd6b889
+          b.stage === 'egg' ? 0xfefcf5 : b.stage === 'larva' ? 0xf3e8ce : 0xd5b586
         );
-        broodInst.setColorAt(i, colorTmp);
+        broodInst.setColorAt(bIdx, colorTmp);
+        bIdx++;
       }
+      broodInst.count = bIdx;
       broodInst.instanceMatrix.needsUpdate = true;
       if (broodInst.instanceColor) broodInst.instanceColor.needsUpdate = true;
 
-      // Update Food Drops
-      const foodCount = Math.min(eng.foodDrops.length, MAX_FOOD);
-      foodInst.count = foodCount;
-      for (let i = 0; i < foodCount; i++) {
+      // 9. Update Instanced Food Drops
+      const fCount = Math.min(eng.foodDrops.length, MAX_FOOD);
+      foodInst.count = fCount;
+      for (let i = 0; i < fCount; i++) {
         const f = eng.foodDrops[i];
         const wp = gridToWorld(f.x, f.y, f.z);
-        const ratio = Math.max(0.35, f.amount / f.maxAmount);
+        const ratio = Math.max(0.38, f.amount / f.maxAmount);
         dummy.position.set(wp.x, wp.y + 0.05, wp.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(ratio, ratio * 0.72, ratio);
+        if (f.kind === 'leaf') {
+          dummy.rotation.set(0.35, i * 1.1, 0.2);
+          dummy.scale.set(ratio * 1.45, ratio * 0.25, ratio * 1.05);
+          colorTmp.setHex(0x4ade80);
+        } else if (f.kind === 'honeydew') {
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(ratio * 1.05, ratio * 0.68, ratio * 1.05);
+          colorTmp.setHex(0xf59e0b);
+        } else if (f.kind === 'seed') {
+          dummy.rotation.set(0.2, i * 0.8, 0.4);
+          dummy.scale.set(ratio * 0.95, ratio * 0.55, ratio * 0.65);
+          colorTmp.setHex(0xd9a036);
+        } else {
+          dummy.rotation.set(0.1, i * 0.5, 0);
+          dummy.scale.set(ratio * 1.1, ratio * 0.7, ratio * 0.85);
+          colorTmp.setHex(0xd97362);
+        }
         dummy.updateMatrix();
         foodInst.setMatrixAt(i, dummy.matrix);
-        colorTmp.setHex(
-          f.kind === 'honeydew' ? 0xca8a04 : f.kind === 'seed' ? 0xd9c28c : 0xb45309
-        );
         foodInst.setColorAt(i, colorTmp);
       }
       foodInst.instanceMatrix.needsUpdate = true;
       if (foodInst.instanceColor) foodInst.instanceColor.needsUpdate = true;
 
-      // Update Soil + Mist Particles
-      let pCount = 0;
-      for (let i = 0; i < eng.soilParticles.length && pCount < MAX_PARTICLES; i++) {
-        const p = eng.soilParticles[i];
+      // 10. Update Instanced Soil Clods / Mist / Trophallaxis Particles
+      const pCount = Math.min(eng.particles.length, MAX_PARTICLES);
+      partInst.count = pCount;
+      for (let i = 0; i < pCount; i++) {
+        const p = eng.particles[i];
         const wp = gridToWorld(p.x, p.y, p.z);
-        const fade = 1 - p.life / p.maxLife;
+        const fade = Math.max(0.05, 1 - p.life / p.maxLife);
         dummy.position.copy(wp);
         dummy.rotation.set(p.life * 6, p.life * 4, 0);
         dummy.scale.setScalar(p.size * fade * 2.2);
         dummy.updateMatrix();
-        partInst.setMatrixAt(pCount, dummy.matrix);
+        partInst.setMatrixAt(i, dummy.matrix);
         colorTmp.setHex(p.color);
-        partInst.setColorAt(pCount, colorTmp);
-        pCount++;
+        partInst.setColorAt(i, colorTmp);
       }
-      for (let i = 0; i < eng.mistParticles.length && pCount < MAX_PARTICLES; i++) {
-        const m = eng.mistParticles[i];
-        const wp = gridToWorld(m.x, m.y, m.z);
-        const fade = 1 - m.life / m.maxLife;
-        dummy.position.copy(wp);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.setScalar(0.55 * fade);
-        dummy.updateMatrix();
-        partInst.setMatrixAt(pCount, dummy.matrix);
-        colorTmp.setHex(0x93c5fd);
-        partInst.setColorAt(pCount, colorTmp);
-        pCount++;
-      }
-      partInst.count = pCount;
       partInst.instanceMatrix.needsUpdate = true;
       if (partInst.instanceColor) partInst.instanceColor.needsUpdate = true;
 
+      // Gentle ambient dust mote float
+      dustMotes.rotation.y = now * 0.00004;
+      dustMotes.position.y = Math.sin(now * 0.0004) * 0.12;
+
       controls.update();
       renderer.render(scene, camera);
+
+      // 11. Project 3D Chamber Labels cleanly every 6 frames (~10Hz)
+      if (!isPrev && showLabels && ++labelFrame % 6 === 0) {
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        const pins: ProjectedChamberPin[] = eng.chambers.slice(0, 8).map((ch) => {
+          const wp = gridToWorld(ch.x, ch.y - 2.6, 0.22);
+          projVec.copy(wp).project(camera);
+          const visible = projVec.z < 1 && projVec.x > -0.94 && projVec.x < 0.94 && projVec.y > -0.9 && projVec.y < 0.9;
+          return {
+            id: ch.id,
+            name: ch.name,
+            depthCm: ch.depthCm,
+            x: (projVec.x * 0.5 + 0.5) * w,
+            y: (-projVec.y * 0.5 + 0.5) * h,
+            visible,
+          };
+        });
+        setChamberPins(pins);
+      } else if ((!showLabels || isPrev) && labelFrame !== -1) {
+        labelFrame = -1;
+        setChamberPins([]);
+      }
     };
 
     rafId = requestAnimationFrame(animate);
@@ -848,30 +890,81 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
+      controls.removeEventListener('start', onControlStart);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('pointerleave', handlePointerLeave);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       controls.dispose();
+      antRenderer.dispose();
+      soilPainter.dispose();
+      enclosure.dispose();
+      tunnelWallMesh.geometry.dispose();
+      tunnelWallMat.dispose();
+      wallEarthTex.dispose();
+      surfaceTerrainMesh.geometry.dispose();
+      surfaceTerrainMat.dispose();
+      frontCutawayMesh.geometry.dispose();
+      frontCutawayMat.dispose();
+      backWallMesh.geometry.dispose();
+      backWallMat.dispose();
+      sideCapGeo.dispose();
+      sideSoilMat.dispose();
+      overlayMesh.geometry.dispose();
+      overlayMat.dispose();
+      overlayTex.dispose();
+      broodGeo.dispose();
+      broodMat.dispose();
+      foodGeo.dispose();
+      foodMat.dispose();
+      partGeo.dispose();
+      partMat.dispose();
+      moteGeo.dispose();
+      moteMat.dispose();
+      deskGeo.dispose();
+      deskMat.dispose();
+      envTarget.dispose();
       renderer.dispose();
-      if (renderer.domElement.parentElement === container) {
+      if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
   }, [previewMode]);
 
-  const cursorClass = previewMode
-    ? 'cursor-grab'
-    : activeTool === 'dig'
-      ? 'cursor-crosshair'
-      : activeTool === 'feed'
-        ? 'cursor-cell'
-        : 'cursor-pointer';
-
   return (
-    <div
-      ref={containerRef}
-      className={`w-full h-full select-none ${cursorClass}`}
-      onContextMenu={(e) => e.preventDefault()}
-    />
+    <div ref={containerRef} className="w-full h-full relative select-none overflow-hidden">
+      {/* Subtle darkroom crimson rim vignette when Red Lab Lamp is active */}
+      {!previewMode && redLightMode && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 shadow-[inset_0_0_95px_rgba(220,38,38,0.32)] transition-opacity duration-300"
+        />
+      )}
+      {/* 3D-Projected Chamber Micro-Pins */}
+      {!previewMode && showChamberLabels && chamberPins.length > 0 && (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden z-10">
+          {chamberPins.map(
+            (pin) =>
+              pin.visible && (
+                <div
+                  key={pin.id}
+                  style={{
+                    transform: `translate3d(${pin.x}px, ${pin.y}px, 0) translate(-50%, -100%)`,
+                  }}
+                  className="absolute top-0 left-0 px-2 py-0.5 rounded bg-obsidian-950/75 backdrop-blur-md border border-white/15 flex items-center gap-1.5 shadow-lg"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400/90" />
+                  <span className="font-label text-[11px] text-stone-100 whitespace-nowrap">
+                    {pin.name}
+                  </span>
+                  <span className="font-mono text-[10px] text-stone-400 tabular-nums">
+                    -{pin.depthCm.toFixed(0)}cm
+                  </span>
+                </div>
+              )
+          )}
+        </div>
+      )}
+    </div>
   );
 };
