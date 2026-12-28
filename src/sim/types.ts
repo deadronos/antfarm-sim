@@ -73,7 +73,13 @@ export interface AntEntity {
   z: number; // -0.42..0.42 depth within glass slice
   vx: number;
   vy: number;
+  vz: number;
   angle: number;
+  renderFlip: number; // smoothly interpolated -1..+1 roll sign to avoid vertical shaft flip snaps
+  wallSlideDir: number; // +1 or -1 persistent obstacle slide side
+  stuckTimer: number;
+  anchorX: number;
+  anchorY: number;
   speedNorm: number; // 0..1 for gait amplitude
   task: AntTask;
   carrying: CarryItem;

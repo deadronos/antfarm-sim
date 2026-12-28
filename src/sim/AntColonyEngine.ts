@@ -442,11 +442,10 @@ export class AntColonyEngine {
       this.ants.push(ant);
     }
 
-    // Highlight an active worker by default
+    // Highlight an active worker by default (keep its unique auto-assigned ID!)
     const defaultWorker =
       this.ants.find((a) => a.caste === 'minor' && a.task === 'foraging') || this.ants[1];
     if (defaultWorker) {
-      defaultWorker.id = 142;
       defaultWorker.logMessage =
         'Tracking amber foraging trail toward surface honeydew droplets.';
       this.selectedAntId = defaultWorker.id;
@@ -520,7 +519,7 @@ export class AntColonyEngine {
           day: 14,
           timeStr: '09:42',
           category: 'forage',
-          message: 'Worker #142 reinforced a high-potency foraging trail to west surface honeydew.',
+          message: `Worker #${this.selectedAntId ?? 102} reinforced a high-potency foraging trail to west surface honeydew.`,
         },
         {
           id: this.nextLogId++,
@@ -609,16 +608,23 @@ export class AntColonyEngine {
   }
 
   private createAnt(caste: AntCaste, role: AntRole, x: number, y: number): AntEntity {
+    const startAngle = Math.random() * Math.PI * 2;
     return {
       id: this.nextAntId++,
       caste,
       role,
       x,
       y,
-      z: (Math.random() - 0.5) * 0.68,
-      vx: 0,
-      vy: 0,
-      angle: Math.random() * Math.PI * 2,
+      z: (Math.random() - 0.5) * 0.56,
+      vx: Math.cos(startAngle) * 2,
+      vy: Math.sin(startAngle) * 2,
+      vz: 0,
+      angle: startAngle,
+      renderFlip: Math.cos(startAngle) < 0 ? -1 : 1,
+      wallSlideDir: Math.random() < 0.5 ? 1 : -1,
+      stuckTimer: 0,
+      anchorX: x,
+      anchorY: y,
       speedNorm: 0.5,
       task: caste === 'queen' ? 'laying_eggs' : caste === 'major' ? 'patrolling' : 'foraging',
       carrying: 'none',
@@ -1370,11 +1376,14 @@ export class AntColonyEngine {
 
         const d = dist(a.x, a.y, b.x, b.y);
         if (d < 4.5 && d > 1.2) {
-          // Initiate trophallaxis!
+          // Initiate trophallaxis (smoothly face each other during updateAnt — never instant-snap!)
           a.task = 'trophallaxis';
           a.partnerId = b.id;
           a.stateTimer = 1.6;
-          a.angle = Math.atan2(b.y - a.y, b.x - a.x);
+          a.targetX = b.x;
+          a.targetY = b.y;
+          a.vx = 0;
+          a.vy = 0;
           a.mandibleOpen = 0.75;
           a.logMessage =
             b.caste === 'queen'
@@ -1385,7 +1394,10 @@ export class AntColonyEngine {
             b.task = 'trophallaxis';
             b.partnerId = a.id;
             b.stateTimer = 1.6;
-            b.angle = Math.atan2(a.y - b.y, a.x - b.x);
+            b.targetX = a.x;
+            b.targetY = a.y;
+            b.vx = 0;
+            b.vy = 0;
             b.mandibleOpen = 0.75;
             b.logMessage = `Receiving liquid honeydew via trophallaxis from Worker #${a.id}.`;
           }
@@ -1495,11 +1507,16 @@ export class AntColonyEngine {
     ant.antennaPhase += dt * (ant.task === 'trophallaxis' ? 18 : 7.5);
     ant.mandibleOpen = Math.max(0, ant.mandibleOpen - dt * 1.2);
 
-    // Trophallaxis pause (nose-to-nose liquid food sharing)
+    // Trophallaxis pause (nose-to-nose liquid food sharing with smooth face-turning)
     if (ant.task === 'trophallaxis') {
       ant.stateTimer -= dt;
-      ant.speedNorm = 0.05;
+      ant.vx = 0;
+      ant.vy = 0;
+      ant.speedNorm = 0.04;
       ant.mandibleOpen = 0.65 + Math.sin(ant.antennaPhase) * 0.2;
+      const desiredFace = Math.atan2(ant.targetY - ant.y, ant.targetX - ant.x);
+      ant.angle = this.turnToward(ant.angle, desiredFace, 5.0 * dt);
+      this.updateSmoothRenderFlip(ant, dt);
       if (ant.stateTimer <= 0) {
         ant.partnerId = null;
         if (ant.caste === 'major') ant.task = 'patrolling';
@@ -1514,32 +1531,36 @@ export class AntColonyEngine {
       ant.stateTimer -= dt;
       if (ant.stateTimer <= 0) {
         ant.targetX = qc.x + (Math.random() - 0.5) * 10;
-        ant.targetY = qc.y + 2.2 + (Math.random() - 0.5) * 2.2;
-        ant.stateTimer = 4 + Math.random() * 6;
+        ant.targetY = qc.y + 2.2 + (Math.random() - 0.5) * 2.0;
+        ant.stateTimer = 5 + Math.random() * 7;
       }
       const dx = ant.targetX - ant.x;
       const dy = ant.targetY - ant.y;
       const d = Math.sqrt(dx * dx + dy * dy);
-      if (d > 0.5) {
-        const spd = 2.0 * dt;
-        const nx = ant.x + (dx / d) * spd;
-        const ny = ant.y + (dy / d) * spd;
+      if (d > 0.75) {
+        const desiredA = Math.atan2(dy, dx);
+        ant.angle = lerpAngle(ant.angle, desiredA, Math.min(1, dt * 3.5));
+        const spd = 1.65 * dt;
+        const nx = ant.x + Math.cos(ant.angle) * spd;
+        const ny = ant.y + Math.sin(ant.angle) * spd;
         if (this.isAir(nx, ny)) {
           ant.x = nx;
           ant.y = ny;
-          ant.angle = lerpAngle(ant.angle, Math.atan2(dy, dx), Math.min(1, dt * 6));
-          ant.legPhase += dt * 7;
+          ant.legPhase += spd * 3.8;
           ant.speedNorm = 0.45;
+        } else {
+          ant.speedNorm = 0.04;
         }
       } else {
         ant.speedNorm = 0.04;
       }
+      this.updateSmoothRenderFlip(ant, dt);
       return;
     }
 
     ant.stateTimer -= dt;
     const baseSpeed =
-      (ant.caste === 'major' ? 7.2 : ant.task === 'alarm_response' ? 11.2 : 8.8) * spec.moveSpeed;
+      (ant.caste === 'major' ? 6.4 : ant.task === 'alarm_response' ? 9.6 : 7.8) * spec.moveSpeed;
 
     // --- TASK STATE MACHINE ---
     if (ant.task === 'foraging') {
@@ -1568,7 +1589,6 @@ export class AntColonyEngine {
         ant.carrying === 'leaf' && spec.hasFungusGarden
           ? this.chambers.find((c) => c.kind === 'fungus') || this.chambers[2]
           : this.chambers[2] || this.chambers[0];
-      // Lay rich food recruitment trail on return trip!
       this.depositPheromone(ant.x, ant.y, 'food', 0.36 * dt * 8);
 
       if (dist(ant.x, ant.y, dest.x, dest.y) < 7.5) {
@@ -1589,7 +1609,6 @@ export class AntColonyEngine {
       const entX = this.findNearestEntranceX(ant.x);
       const entY = this.getSurfaceY(entX) - 0.7;
       if (ant.y <= this.getSurfaceY(ant.x) + 0.6 || dist(ant.x, ant.y, entX, entY) < 4.8) {
-        // Actually add soil grain to the surface crater mound!
         this.depositSoilOnMound(entX);
         ant.carrying = 'none';
         this.assignWorkerTask(ant);
@@ -1612,7 +1631,6 @@ export class AntColonyEngine {
         this.assignWorkerTask(ant);
       }
     } else if (ant.task === 'tending_brood') {
-      // Pick up an egg from Royal Chamber to carry to Brood Nursery!
       const nursery = this.chambers[1] || this.chambers[0];
       if (ant.carrying === 'none') {
         const egg = this.brood.find(
@@ -1632,39 +1650,39 @@ export class AntColonyEngine {
       }
       if (ant.stateTimer <= 0 && ant.task === 'tending_brood') {
         this.assignWorkerTask(ant);
-      } else if (dist(ant.x, ant.y, ant.targetX, ant.targetY) < 3.0 && ant.task === 'tending_brood') {
-        ant.targetX = nursery.x + (Math.random() - 0.5) * 11;
-        ant.targetY = nursery.y + 1.5 + (Math.random() - 0.5) * 4;
+      } else if (dist(ant.x, ant.y, ant.targetX, ant.targetY) < 3.4 && ant.task === 'tending_brood') {
+        ant.targetX = nursery.x + (Math.random() - 0.5) * 10;
+        ant.targetY = nursery.y + 1.5 + (Math.random() - 0.5) * 3.2;
       }
     } else if (ant.task === 'tending_fungus') {
       const fungus = this.chambers.find((c) => c.kind === 'fungus') || this.chambers[0];
       if (ant.stateTimer <= 0) {
         this.assignWorkerTask(ant);
-      } else if (dist(ant.x, ant.y, ant.targetX, ant.targetY) < 3.0) {
-        ant.targetX = fungus.x + (Math.random() - 0.5) * 9;
-        ant.targetY = fungus.y + (Math.random() - 0.5) * 4;
+      } else if (dist(ant.x, ant.y, ant.targetX, ant.targetY) < 3.4) {
+        ant.targetX = fungus.x + (Math.random() - 0.5) * 8;
+        ant.targetY = fungus.y + (Math.random() - 0.5) * 3.2;
       }
     } else if (ant.task === 'alarm_response') {
       ant.mandibleOpen = 0.9;
-      if (ant.stateTimer <= 0 || dist(ant.x, ant.y, ant.targetX, ant.targetY) < 4.5) {
+      if (ant.stateTimer <= 0 || dist(ant.x, ant.y, ant.targetX, ant.targetY) < 5.0) {
         ant.task = 'patrolling';
-        ant.stateTimer = 5;
+        ant.stateTimer = 6;
         ant.logMessage = 'Threat cleared; resuming entrance perimeter patrol.';
       }
     } else if (ant.task === 'patrolling') {
-      if (ant.stateTimer <= 0 || dist(ant.x, ant.y, ant.targetX, ant.targetY) < 4.5) {
-        const cxMid = Math.round(GRID_W * 0.5);
-        const patrolNodes = [
-          { x: cxMid, y: this.getSurfaceY(cxMid) - 0.8 },
-          { x: cxMid - 2, y: 44 },
-          { x: 64, y: 54 },
-          { x: 118, y: 52 },
-          { x: 86, y: 84 },
+      if (ant.stateTimer <= 0 || dist(ant.x, ant.y, ant.targetX, ant.targetY) < 5.5) {
+        // Patrol between real colony hubs so BFS flow fields guide soldiers smoothly!
+        const cxMid = this.findNearestEntranceX(ant.x);
+        const hubs = [
+          { x: cxMid, y: this.getSurfaceY(cxMid) - 0.75 },
+          { x: this.chambers[0].x, y: this.chambers[0].y },
+          { x: this.chambers[1].x, y: this.chambers[1].y },
+          { x: this.chambers[2].x, y: this.chambers[2].y },
         ];
-        const pick = patrolNodes[Math.floor(Math.random() * patrolNodes.length)];
-        ant.targetX = pick.x + (Math.random() - 0.5) * 6;
-        ant.targetY = pick.y + (Math.random() - 0.5) * 4;
-        ant.stateTimer = 5 + Math.random() * 8;
+        const pick = hubs[Math.floor(Math.random() * hubs.length)];
+        ant.targetX = pick.x + (Math.random() - 0.5) * 4;
+        ant.targetY = pick.y + (Math.random() - 0.5) * 2.5;
+        ant.stateTimer = 7 + Math.random() * 9;
         ant.logMessage = 'Patrolling upper gallery shafts and defending nest perimeter.';
       }
     } else if (ant.task === 'digging') {
@@ -1676,11 +1694,23 @@ export class AntColonyEngine {
     // Deposit subtle home pheromone for nest navigation
     this.depositPheromone(ant.x, ant.y, 'home', 0.14 * dt * 6);
 
+    // Smooth continuous Z drift (velocity-damped instead of frame-to-frame white noise!)
+    ant.vz += (Math.random() - 0.5) * 0.45 * dt;
+    ant.vz *= Math.exp(-3.0 * dt);
+    ant.z += ant.vz * dt;
+    if (ant.z > 0.36) {
+      ant.z = 0.36;
+      ant.vz = -Math.abs(ant.vz) * 0.5;
+    } else if (ant.z < -0.36) {
+      ant.z = -0.36;
+      ant.vz = Math.abs(ant.vz) * 0.5;
+    }
+
     const stepDist = baseSpeed * dt;
     const antSurfY = this.getSurfaceY(ant.x);
     const targetSurfY = this.getSurfaceY(ant.targetX);
     const targetOnSurface = ant.targetY <= targetSurfY + 1.8;
-    const onSurface = ant.y <= antSurfY + 0.55;
+    const onSurface = ant.y <= antSurfY + 0.45;
 
     if (onSurface) {
       let goalX = ant.targetX;
@@ -1691,49 +1721,56 @@ export class AntColonyEngine {
         wantsToEnterTunnel = true;
       }
 
-      if (wantsToEnterTunnel && Math.abs(ant.x - goalX) < 2.8 && this.isOverTunnelMouth(ant.x)) {
+      if (wantsToEnterTunnel && Math.abs(ant.x - goalX) < 3.0 && this.isOverTunnelMouth(ant.x)) {
+        const downAngle = Math.atan2(1.0, clamp(goalX - ant.x, -1, 1) * 0.5);
+        ant.angle = this.turnToward(ant.angle, downAngle, 5.5 * dt);
         const ny = ant.y + stepDist;
         const nx = ant.x + clamp(goalX - ant.x, -stepDist * 0.5, stepDist * 0.5);
         if (this.isAir(nx, ny)) {
+          const movedDist = Math.hypot(nx - ant.x, ny - ant.y);
           ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
           ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
           ant.x = nx;
           ant.y = ny;
-          ant.angle = lerpAngle(ant.angle, Math.atan2(ant.vy, ant.vx), Math.min(1, dt * 12));
-          ant.legPhase += dt * 22;
+          ant.legPhase += movedDist * 3.1;
           ant.speedNorm = 1.0;
-          ant.z = clamp(ant.z + (Math.random() - 0.5) * 0.25 * dt, -0.38, 0.38);
+          this.updateSmoothRenderFlip(ant, dt);
           return;
         }
       }
 
       const dx = goalX - ant.x;
-      if (Math.abs(dx) < 1.8 && targetOnSurface) {
+      if (Math.abs(dx) < 2.2 && targetOnSurface) {
         if (ant.task === 'foraging') {
-          const sx = clamp(ant.x + (Math.random() - 0.5) * 42, 12, GRID_W - 12);
+          const sx = clamp(ant.x + (Math.random() - 0.5) * 46, 12, GRID_W - 12);
           ant.targetX = sx;
           ant.targetY = this.getSurfaceY(sx) - 0.75;
         } else {
           this.assignWorkerTask(ant);
         }
-        ant.speedNorm = 0.2;
+        ant.vx = 0;
+        ant.vy = 0;
+        ant.speedNorm = 0.12;
       } else {
         const dir = dx >= 0 ? 1 : -1;
         const nx = clamp(ant.x + dir * stepDist, 5, GRID_W - 6);
         const ny = this.getSurfaceY(nx) - 0.75;
+        const slopeAngle = Math.atan2(ny - ant.y, nx - ant.x);
+        ant.angle = this.turnToward(ant.angle, slopeAngle, 5.8 * dt);
+        const movedDist = Math.hypot(nx - ant.x, ny - ant.y);
         ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
         ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
         ant.x = nx;
         ant.y = ny;
-        ant.angle = lerpAngle(ant.angle, Math.atan2(ant.vy, ant.vx), Math.min(1, dt * 14));
-        ant.legPhase += dt * 22;
+        ant.legPhase += movedDist * 3.1;
         ant.speedNorm = 1.0;
       }
-      ant.z = clamp(ant.z + (Math.random() - 0.5) * 0.25 * dt, -0.38, 0.38);
+      this.updateSmoothRenderFlip(ant, dt);
       return;
     }
 
-    // --- UNDERGROUND NAVIGATION (BFS flow fields + pheromone steering) ---
+    // --- CONTINUOUS 3-WHISKER + BOUNDED TURN-RATE UNDERGROUND LOCOMOTION ---
+    // 1. Pick continuous BFS flow field for destination
     let flowField: Int16Array | null = null;
     if (targetOnSurface || ant.task === 'carrying_soil') {
       flowField = this.distToSurface;
@@ -1742,13 +1779,21 @@ export class AntColonyEngine {
         ant.carrying === 'leaf' && spec.hasFungusGarden ? this.distToFungus : this.distToGranary;
     } else if (ant.task === 'tending_brood' || ant.task === 'carrying_brood') {
       const qc = this.chambers[0];
-      if (ant.task === 'tending_brood' && dist(ant.targetX, ant.targetY, qc.x, qc.y) < 14) {
+      if (ant.task === 'tending_brood' && dist(ant.targetX, ant.targetY, qc.x, qc.y) < 15) {
         flowField = this.distToQueen;
       } else {
         flowField = this.distToNursery;
       }
     } else if (ant.task === 'tending_fungus') {
       flowField = this.distToFungus;
+    } else if (ant.task === 'patrolling') {
+      const dQ = dist(ant.targetX, ant.targetY, this.chambers[0].x, this.chambers[0].y);
+      const dN = dist(ant.targetX, ant.targetY, this.chambers[1].x, this.chambers[1].y);
+      const dG = dist(ant.targetX, ant.targetY, this.chambers[2].x, this.chambers[2].y);
+      if (dQ <= dN && dQ <= dG && dQ < 12) flowField = this.distToQueen;
+      else if (dN <= dG && dN < 12) flowField = this.distToNursery;
+      else if (dG < 12) flowField = this.distToGranary;
+      else flowField = this.distToSurface;
     }
 
     let desiredAngle = Math.atan2(ant.targetY - ant.y, ant.targetX - ant.x);
@@ -1761,91 +1806,148 @@ export class AntColonyEngine {
       }
     }
 
-    const offsets = [0, 0.32, -0.32, 0.68, -0.68, 1.12, -1.12, 1.65, -1.65, 2.3, -2.3];
-    let moved = false;
-    let bestAngle = desiredAngle;
-    let bestScore = -Infinity;
-
-    for (const off of offsets) {
-      const a = desiredAngle + off;
-      const nx = ant.x + Math.cos(a) * stepDist;
-      const ny = ant.y + Math.sin(a) * stepDist;
-
-      if (nx < 4 || nx >= GRID_W - 4 || ny < 4 || ny >= GRID_H - 4) continue;
-      const localSurf = this.getSurfaceY(nx);
-      if (ny < localSurf - 1.5) continue;
-
-      if (this.isAir(nx, ny)) {
-        const headingAlign = Math.cos(a - ant.angle);
-        let score =
-          Math.cos(off) * (hasFlowDirection ? 2.7 : 2.0) +
-          headingAlign * 0.72 +
-          (Math.random() - 0.5) * 0.16;
-        if (ant.task === 'foraging') {
-          score += this.samplePheromone(nx, ny, 'food') * 1.6;
-        } else if (ant.task === 'returning_food') {
-          score += this.samplePheromone(nx, ny, 'home') * 0.9;
-        } else if (ant.task === 'alarm_response') {
-          score += this.samplePheromone(nx, ny, 'alarm') * 1.8;
-        }
-        if (score > bestScore) {
-          bestScore = score;
-          bestAngle = a;
-          moved = true;
-        }
+    // Subtle antenna pheromone chemotaxis for foragers
+    if (ant.task === 'foraging' && !hasFlowDirection) {
+      const pL = this.samplePheromone(
+        ant.x + Math.cos(ant.angle - 0.55) * 2.4,
+        ant.y + Math.sin(ant.angle - 0.55) * 2.4,
+        'food'
+      );
+      const pR = this.samplePheromone(
+        ant.x + Math.cos(ant.angle + 0.55) * 2.4,
+        ant.y + Math.sin(ant.angle + 0.55) * 2.4,
+        'food'
+      );
+      if (pL + pR > 0.06) {
+        desiredAngle += clamp((pR - pL) * 1.1, -0.4, 0.4);
       }
     }
 
-    if (moved) {
-      const nx = ant.x + Math.cos(bestAngle) * stepDist;
-      let ny = ant.y + Math.sin(bestAngle) * stepDist;
-      const localSurf = this.getSurfaceY(nx);
-      if (ny < localSurf - 0.5 && targetOnSurface) {
-        ny = localSurf - 0.75;
+    // 2. Continuous 3-whisker obstacle sensing (Left -38°, Center 0°, Right +38°)
+    const sampleWall = (a: number, dProbe: number): number => {
+      const px = ant.x + Math.cos(a) * dProbe;
+      const py = ant.y + Math.sin(a) * dProbe;
+      if (px < 4 || px >= GRID_W - 4 || py < 4 || py >= GRID_H - 4) return 1;
+      const surf = this.getSurfaceY(px);
+      if (!targetOnSurface && py < surf - 0.25) return 1;
+      if (py < surf - 1.4) return 1;
+      return this.sampleSoilSmooth(px, py);
+    };
+
+    const wCenter = Math.max(sampleWall(ant.angle, 0.85), sampleWall(ant.angle, 1.65));
+    const wLeft = Math.max(sampleWall(ant.angle - 0.65, 1.0), sampleWall(ant.angle - 0.65, 1.75));
+    const wRight = Math.max(sampleWall(ant.angle + 0.65, 1.0), sampleWall(ant.angle + 0.65, 1.75));
+
+    // Bounded biological turn rate (max ~4.8 rad/s -> NEVER snaps or jitters!)
+    const maxTurn = 4.8 * dt;
+
+    if (wCenter > 0.42) {
+      // Approaching solid wall ahead: smoothly arc away toward the clearer side (or committed slide dir)
+      let turnDir = ant.wallSlideDir;
+      if (Math.abs(wLeft - wRight) > 0.14) {
+        turnDir = wLeft < wRight ? -1 : 1;
+        ant.wallSlideDir = turnDir;
       }
-      ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
-      ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
-      ant.x = nx;
-      ant.y = ny;
-      ant.angle = lerpAngle(ant.angle, Math.atan2(ant.vy, ant.vx), Math.min(1, dt * 12));
-      ant.legPhase += dt * 22;
-      ant.speedNorm = 1.0;
-    } else if (ant.task === 'digging' && ant.y > SURFACE_BASE_Y + 5) {
+      ant.angle = this.normalizeAngle(ant.angle + turnDir * maxTurn * 1.25);
+    } else {
+      // Path ahead is open! Smoothly steer toward desiredAngle plus gentle side-whisker centering
+      const centerBias = (wLeft - wRight) * 0.55;
+      const goalSteer = desiredAngle + centerBias;
+      ant.angle = this.turnToward(ant.angle, goalSteer, maxTurn);
+    }
+
+    // 3. Advance smoothly strictly along ant.angle!
+    const nx = ant.x + Math.cos(ant.angle) * stepDist;
+    let ny = ant.y + Math.sin(ant.angle) * stepDist;
+    let movedForward = false;
+
+    if (
+      nx >= 4 &&
+      nx < GRID_W - 4 &&
+      ny >= 4 &&
+      ny < GRID_H - 4 &&
+      this.isAir(nx, ny)
+    ) {
+      const localSurf = this.getSurfaceY(nx);
+      if (ny >= localSurf - 1.4 && (targetOnSurface || ny >= localSurf - 0.35)) {
+        if (ny < localSurf - 0.45 && targetOnSurface) {
+          ny = localSurf - 0.75;
+        }
+        const movedDist = Math.hypot(nx - ant.x, ny - ant.y);
+        ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
+        ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
+        ant.x = nx;
+        ant.y = ny;
+        ant.legPhase += movedDist * 3.1;
+        ant.speedNorm = clamp(movedDist / Math.max(stepDist, 0.001), 0.3, 1.0);
+        movedForward = true;
+      }
+    }
+
+    if (!movedForward) {
+      // Gently decelerate and keep smoothly turning along committed wallSlideDir (no teleporting!)
+      ant.vx = 0;
+      ant.vy = 0;
+      ant.speedNorm = 0.15;
+      ant.angle = this.normalizeAngle(ant.angle + ant.wallSlideDir * maxTurn * 1.35);
+    }
+
+    // 4. Excavation bite when digging against a wall face
+    if (
+      ant.task === 'digging' &&
+      ant.y > SURFACE_BASE_Y + 5 &&
+      (wCenter > 0.42 || !movedForward || dist(ant.x, ant.y, ant.targetX, ant.targetY) < 4.5)
+    ) {
       ant.mandibleOpen = 0.85;
-      ant.speedNorm = 0.25;
-      const digProb = 0.34 * (spec.digSpeed / sub.hardness) * dt * 8;
+      const digProb = 0.48 * (spec.digSpeed / sub.hardness) * dt * 8;
       if (Math.random() < digProb) {
-        const digX = ant.x + Math.cos(desiredAngle) * 2.5;
-        const digY = ant.y + Math.sin(desiredAngle) * 2.5;
-        // Ants carve smoothly around solid embedded pebbles (clearRocks=false)
-        const removed = this.carveSmoothOval(digX, digY, 2.35, 2.15, false);
+        const digX = ant.x + Math.cos(desiredAngle) * 2.2;
+        const digY = ant.y + Math.sin(desiredAngle) * 2.2;
+        const removed = this.carveSmoothOval(digX, digY, 2.75, 2.55, false);
         if (removed > 0) {
+          this.rebuildNavFields(); // immediate flow field connectivity out of newly dug pocket!
           ant.carrying = 'soil';
           ant.task = 'carrying_soil';
           ant.targetX = this.findNearestEntranceX(ant.x);
           ant.targetY = this.getSurfaceY(ant.targetX) - 0.75;
           ant.logMessage = `Hauling excavated ${sub.name.toLowerCase()} grains to surface crater.`;
         } else {
-          // Hit an embedded pebble -> deflect smoothly around it
-          ant.targetX = clamp(ant.x + (Math.random() - 0.5) * 24, 12, GRID_W - 12);
-          ant.targetY = clamp(ant.y + (Math.random() - 0.5) * 18, SURFACE_BASE_Y + 8, GRID_H - 10);
+          // Solid pebble -> pick a fresh excavation vector
+          const altChamber = this.chambers[Math.floor(Math.random() * this.chambers.length)];
+          ant.targetX = clamp(altChamber.x + (Math.random() - 0.5) * 30, 14, GRID_W - 14);
+          ant.targetY = clamp(altChamber.y + (Math.random() - 0.3) * 20, SURFACE_BASE_Y + 10, GRID_H - 12);
         }
       }
-    } else {
-      ant.speedNorm = 0.15;
-      for (let k = 0; k < 8; k++) {
-        const a = ant.angle + Math.PI * 0.25 * (k + 1);
-        const nx = ant.x + Math.cos(a) * stepDist;
-        const ny = ant.y + Math.sin(a) * stepDist;
-        if (this.isAir(nx, ny)) {
-          ant.x = nx;
-          ant.y = ny;
-          ant.angle = a;
-          break;
-        }
-      }
-      if (Math.random() < 0.18) {
-        if (ant.caste === 'minor' && ant.carrying === 'none') {
+    }
+
+    // 5. Anti-stall safeguard: if an ant fails to progress 2.2 cells in 1.4s, recover cleanly
+    ant.stuckTimer += dt;
+    if (ant.stuckTimer >= 1.4) {
+      const progressed = dist(ant.x, ant.y, ant.anchorX, ant.anchorY);
+      ant.anchorX = ant.x;
+      ant.anchorY = ant.y;
+      ant.stuckTimer = 0;
+
+      if (progressed < 2.2) {
+        ant.wallSlideDir *= -1;
+        if (ant.task === 'digging' && ant.y > SURFACE_BASE_Y + 6) {
+          const digX = ant.x + Math.cos(desiredAngle) * 2.1;
+          const digY = ant.y + Math.sin(desiredAngle) * 2.1;
+          const removed = this.carveSmoothOval(digX, digY, 2.7, 2.5, false);
+          if (removed > 0) {
+            this.rebuildNavFields();
+            ant.carrying = 'soil';
+            ant.task = 'carrying_soil';
+            ant.targetX = this.findNearestEntranceX(ant.x);
+            ant.targetY = this.getSurfaceY(ant.targetX) - 0.75;
+          } else {
+            this.assignWorkerTask(ant);
+          }
+        } else if (ant.task === 'carrying_soil') {
+          // Open a tiny clearance around a tight pocket so excavator never traps itself
+          this.carveSmoothOval(ant.x, ant.y, 2.6, 2.4, true);
+          this.rebuildNavFields();
+        } else if (ant.caste === 'minor' && ant.carrying === 'none') {
           this.assignWorkerTask(ant);
         } else if (ant.caste === 'major') {
           ant.stateTimer = 0;
@@ -1853,7 +1955,42 @@ export class AntColonyEngine {
       }
     }
 
-    ant.z = clamp(ant.z + (Math.random() - 0.5) * 0.25 * dt, -0.38, 0.38);
+    this.updateSmoothRenderFlip(ant, dt);
+  }
+
+  private normalizeAngle(a: number): number {
+    let r = ((a + Math.PI) % (Math.PI * 2)) - Math.PI;
+    if (r < -Math.PI) r += Math.PI * 2;
+    return r;
+  }
+
+  /** Smoothly rotate current angle toward target with strict maxDelta (rad) cap */
+  private turnToward(current: number, target: number, maxDelta: number): number {
+    let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+    if (diff < -Math.PI) diff += Math.PI * 2;
+    const step = clamp(diff, -maxDelta, maxDelta);
+    return this.normalizeAngle(current + step);
+  }
+
+  /** Bilinear continuous soil density query for smooth whisker feelers */
+  private sampleSoilSmooth(gx: number, gy: number): number {
+    const cx = clamp(gx, 0, GRID_W - 1.001);
+    const cy = clamp(gy, 0, GRID_H - 1.001);
+    const x0 = Math.floor(cx);
+    const y0 = Math.floor(cy);
+    const tx = cx - x0;
+    const ty = cy - y0;
+    const i00 = y0 * GRID_W + x0;
+    const v0 = this.soil[i00] * (1 - tx) + this.soil[i00 + 1] * tx;
+    const v1 = this.soil[i00 + GRID_W] * (1 - tx) + this.soil[i00 + GRID_W + 1] * tx;
+    return v0 * (1 - ty) + v1 * ty;
+  }
+
+  /** Smooth hysteresis roll interpolation so vertical-climbing ants NEVER snap-flip 180°! */
+  private updateSmoothRenderFlip(ant: AntEntity, dt: number): void {
+    const cosA = Math.cos(ant.angle);
+    const targetFlip = cosA < -0.25 ? -1 : cosA > 0.25 ? 1 : ant.renderFlip >= 0 ? 1 : -1;
+    ant.renderFlip += (targetFlip - ant.renderFlip) * Math.min(1, dt * 6.5);
   }
 
   public getSurfaceY(gx: number): number {
@@ -1963,15 +2100,18 @@ export class AntColonyEngine {
     }
   }
 
+  /**
+   * Computes a smooth continuous weighted-gradient direction from the BFS distance field
+   * (instead of snapping to a single discrete integer neighbor cell).
+   */
   private sampleFlowAngle(gx: number, gy: number, field: Int16Array): number | null {
     const ix = clamp(Math.floor(gx), 3, GRID_W - 4);
     const iy = clamp(Math.floor(gy), 4, GRID_H - 4);
     const currDist = field[iy * GRID_W + ix];
     if (currDist <= 0) return null;
 
-    let bestDist = currDist;
-    let bestDx = 0;
-    let bestDy = 0;
+    let sumX = 0;
+    let sumY = 0;
 
     for (let dy = -3; dy <= 3; dy++) {
       for (let dx = -3; dx <= 3; dx++) {
@@ -1980,16 +2120,18 @@ export class AntColonyEngine {
         const ny = iy + dy;
         if (nx < 3 || nx >= GRID_W - 3 || ny < 4 || ny >= GRID_H - 3) continue;
         const nd = field[ny * GRID_W + nx];
-        if (nd >= 0 && nd < bestDist) {
-          bestDist = nd;
-          bestDx = dx;
-          bestDy = dy;
+        if (nd >= 0 && nd < currDist) {
+          const drop = currDist - nd;
+          const invD2 = 1 / (dx * dx + dy * dy);
+          const weight = drop * invD2;
+          sumX += dx * weight;
+          sumY += dy * weight;
         }
       }
     }
 
-    if (bestDx === 0 && bestDy === 0) return null;
-    return Math.atan2(bestDy, bestDx);
+    if (sumX * sumX + sumY * sumY < 1e-6) return null;
+    return Math.atan2(sumY, sumX);
   }
 
   private depositPheromone(

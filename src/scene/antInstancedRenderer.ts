@@ -268,15 +268,13 @@ export class AntInstancedRenderer {
       const worldAngle = -ant.angle; // invert Y for Three.js +Y up
       const bob = Math.sin(ant.legPhase * 2) * 0.008 * ant.speedNorm;
 
-      // Orient ant along movement vector, tilted slightly outward toward viewer so 6 legs & antennae read clearly!
+      // Orient ant smoothly along movement vector using ZYX order:
+      // 1) local spine roll around +X (legs stay oriented toward floor with smooth hysteresis)
+      // 2) world Z heading rotation so head ALWAYS points strictly along movement direction!
       this.dummy.position.set(wp.x, wp.y + bob, wp.z);
-      // Roll slightly based on heading so dorsal side faces slightly upward/outward
-      const facingLeft = Math.cos(worldAngle) < 0;
-      this.dummy.rotation.set(
-        facingLeft ? Math.PI - 0.35 : 0.35,
-        0,
-        worldAngle
-      );
+      const flipT = (ant.renderFlip + 1) * 0.5; // 0 = facing left, 1 = facing right
+      const rollX = (1 - flipT) * (Math.PI - 0.35) + flipT * 0.35;
+      this.dummy.rotation.set(rollX, 0, worldAngle, 'ZYX');
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       batch.mesh.setMatrixAt(idx, this.dummy.matrix);
