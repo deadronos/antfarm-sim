@@ -402,27 +402,29 @@ export class AntColonyEngine {
     const deepChamber = this.chambers[3];
     const spec = SPECIES_MAP[this.speciesId];
 
-    // 1. Spawn Royal Queen
-    const queen = this.createAnt('queen', 'queen', queenChamber.x, queenChamber.y + 2.2);
+    // 1. Spawn Royal Queen right on the Royal Chamber floor
+    const queenFloorY = this.findFloorY(queenChamber.x, queenChamber.y);
+    const queen = this.createAnt('queen', 'queen', queenChamber.x, queenFloorY - 1.45);
     queen.task = 'laying_eggs';
     queen.crop = 0.88;
     queen.logMessage = 'Resting on royal chamber floor; attended by nurse retinue.';
     this.ants.push(queen);
 
-    // 2. Spawn Workers & Polymorphic Soldiers
+    // 2. Spawn Workers & Polymorphic Soldiers grounded on floors/walls
     const initialWorkers = demoMode ? 88 : 30;
     const majorCount = Math.max(3, Math.round(initialWorkers * spec.majorRatio));
     const minorCount = initialWorkers - majorCount;
 
     for (let i = 0; i < minorCount; i++) {
-      const pos = this.randomOpenPoint();
+      const pos = this.randomGroundedPoint();
       const roleRoll = i % 10;
       const role: AntRole = roleRoll < 4 ? 'forager' : roleRoll < 7 ? 'excavator' : 'nurse';
       const ant = this.createAnt('minor', role, pos.x, pos.y);
-      // Seed a few pale golden callow ants near nursery for authentic visual variety!
+      // Seed a few pale golden callow ants on the nursery floor for authentic visual variety!
       if (i < 4) {
-        ant.x = nurseryChamber.x + (Math.random() - 0.5) * 10;
-        ant.y = nurseryChamber.y + (Math.random() - 0.5) * 4;
+        const nx = nurseryChamber.x + (Math.random() - 0.5) * 10;
+        ant.x = nx;
+        ant.y = this.findFloorY(nx, nurseryChamber.y) - 0.95;
         ant.sclerotization = 0.28 + Math.random() * 0.25;
         ant.ageHours = 1 + Math.random() * 3;
         ant.role = 'nurse';
@@ -433,9 +435,10 @@ export class AntColonyEngine {
 
     for (let i = 0; i < majorCount; i++) {
       const nearEntrance = i % 2 === 0;
-      const pos = nearEntrance
-        ? { x: Math.round(GRID_W * 0.5) + (Math.random() - 0.5) * 10, y: 34 + Math.random() * 14 }
-        : this.randomOpenPoint();
+      const rawPos = nearEntrance
+        ? { x: Math.round(GRID_W * 0.5) + (Math.random() - 0.5) * 3, y: 34 + Math.random() * 10 }
+        : this.randomGroundedPoint();
+      const pos = this.isAir(rawPos.x, rawPos.y) ? rawPos : this.randomGroundedPoint();
       const ant = this.createAnt('major', 'soldier', pos.x, pos.y);
       ant.task = 'patrolling';
       ant.logMessage = 'Guarding upper entrance shaft with mandibles primed.';
@@ -451,22 +454,24 @@ export class AntColonyEngine {
       this.selectedAntId = defaultWorker.id;
     }
 
-    // 3. Seed Brood cluster in Nursery (eggs, larvae, pupae)
+    // 3. Seed Brood cluster resting cleanly on the Nursery floor (eggs, larvae, pupae)
     const initialBrood = demoMode ? 30 : 12;
     const stages: Array<'egg' | 'larva' | 'pupa'> = ['egg', 'larva', 'pupa'];
     for (let i = 0; i < initialBrood; i++) {
+      const bx = nurseryChamber.x + (Math.random() - 0.5) * 13;
+      const by = this.findFloorY(bx, nurseryChamber.y) - 0.55 - (i % 2) * 0.35;
       this.brood.push({
         id: this.nextBroodId++,
         stage: stages[i % 3],
         progress: Math.random() * 0.85,
-        x: nurseryChamber.x + (Math.random() - 0.5) * 14,
-        y: nurseryChamber.y + 2.2 + (Math.random() - 0.5) * 3.8,
-        z: (Math.random() - 0.5) * 0.55,
+        x: bx,
+        y: by,
+        z: (Math.random() - 0.5) * 0.45,
         carriedByAntId: null,
       });
     }
 
-    // 4. Seed realistic surface food items tailored to species
+    // 4. Seed realistic surface food items resting right on the surface contour
     const f1x = 52;
     const f2x = 126;
     const f3x = 158;
@@ -474,8 +479,8 @@ export class AntColonyEngine {
       {
         id: this.nextFoodId++,
         x: f1x,
-        y: this.surfaceY[f1x] - 0.8,
-        z: (Math.random() - 0.5) * 0.4,
+        y: this.surfaceY[f1x] - 0.45,
+        z: (Math.random() - 0.5) * 0.35,
         amount: 30,
         maxAmount: 30,
         kind: 'honeydew',
@@ -483,8 +488,8 @@ export class AntColonyEngine {
       {
         id: this.nextFoodId++,
         x: f2x,
-        y: this.surfaceY[f2x] - 0.8,
-        z: (Math.random() - 0.5) * 0.4,
+        y: this.surfaceY[f2x] - 0.45,
+        z: (Math.random() - 0.5) * 0.35,
         amount: 26,
         maxAmount: 26,
         kind: spec.hasFungusGarden ? 'leaf' : 'seed',
@@ -492,8 +497,8 @@ export class AntColonyEngine {
       {
         id: this.nextFoodId++,
         x: f3x,
-        y: this.surfaceY[f3x] - 0.8,
-        z: (Math.random() - 0.5) * 0.4,
+        y: this.surfaceY[f3x] - 0.45,
+        z: (Math.random() - 0.5) * 0.35,
         amount: 22,
         maxAmount: 22,
         kind: spec.hasFungusGarden ? 'leaf' : 'protein',
@@ -643,13 +648,51 @@ export class AntColonyEngine {
     };
   }
 
-  private randomOpenPoint(): { x: number; y: number } {
-    for (let tries = 0; tries < 100; tries++) {
+  private randomGroundedPoint(): { x: number; y: number } {
+    for (let tries = 0; tries < 120; tries++) {
       const x = 16 + Math.random() * (GRID_W - 32);
       const y = SURFACE_BASE_Y + 4 + Math.random() * (GRID_H - SURFACE_BASE_Y - 16);
-      if (this.isAir(x, y)) return { x, y };
+      if (this.isAir(x, y)) {
+        const fy = this.findFloorY(x, y);
+        const groundedY = Math.min(fy - 0.95, y + 6);
+        if (this.isAir(x, groundedY)) return { x, y: groundedY };
+        return { x, y };
+      }
     }
-    return { x: Math.round(GRID_W * 0.5), y: 44 };
+    return { x: Math.round(GRID_W * 0.5), y: 46 };
+  }
+
+  /** Scan downward from (gx, gy) to find the exact solid soil floor surface */
+  public findFloorY(gx: number, gy: number): number {
+    const ix = clamp(Math.floor(gx), 2, GRID_W - 3);
+    const startY = clamp(Math.floor(gy), 2, GRID_H - 4);
+    for (let y = startY; y < GRID_H - 3; y++) {
+      const d = this.soil[y * GRID_W + ix];
+      if (d >= 0.5) {
+        const prev = y > 0 ? this.soil[(y - 1) * GRID_W + ix] : 0;
+        const frac = d > prev ? (0.5 - prev) / (d - prev) : 0;
+        return y - 1 + clamp(frac, 0, 1);
+      }
+    }
+    return GRID_H - 4;
+  }
+
+  /** Returns approximate distance (in grid cells) from (gx, gy) to the nearest solid soil cell (max 4.0) */
+  private nearestSoilDist(gx: number, gy: number): number {
+    const ix = clamp(Math.floor(gx), 3, GRID_W - 4);
+    const iy = clamp(Math.floor(gy), 3, GRID_H - 4);
+    let bestD2 = 16;
+    for (let dy = -3; dy <= 3; dy++) {
+      const row = (iy + dy) * GRID_W;
+      for (let dx = -3; dx <= 3; dx++) {
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= bestD2) continue;
+        if (this.soil[row + ix + dx] >= 0.5) {
+          bestD2 = d2;
+        }
+      }
+    }
+    return Math.sqrt(bestD2);
   }
 
   public isAir(gx: number, gy: number): boolean {
@@ -909,7 +952,10 @@ export class AntColonyEngine {
 
     const surf = this.getSurfaceY(cx);
     if (cy < surf || this.isSoil(cx, cy)) {
-      cy = surf - 0.85;
+      cy = surf - 0.45;
+    } else {
+      // Dropped inside an underground chamber -> settle onto the chamber floor!
+      cy = this.findFloorY(cx, cy) - 0.55;
     }
 
     this.foodDrops.push({
@@ -1289,13 +1335,15 @@ export class AntColonyEngine {
       this.nectarPct > 18
     ) {
       this.eggLayTimer = 0;
+      const ex = queenChamber.x + (Math.random() - 0.5) * 6;
+      const ey = this.findFloorY(ex, queenChamber.y) - 0.55;
       this.brood.push({
         id: this.nextBroodId++,
         stage: 'egg',
         progress: 0,
-        x: queenChamber.x + (Math.random() - 0.5) * 6,
-        y: queenChamber.y + 2.4 + (Math.random() - 0.5) * 1.5,
-        z: (Math.random() - 0.5) * 0.45,
+        x: ex,
+        y: ey,
+        z: (Math.random() - 0.5) * 0.4,
         carriedByAntId: null,
       });
     }
@@ -1307,6 +1355,12 @@ export class AntColonyEngine {
     for (let i = this.brood.length - 1; i >= 0; i--) {
       const b = this.brood[i];
       if (b.carriedByAntId !== null) continue;
+
+      // Gravity: if the floor beneath a brood item was excavated, settle smoothly onto the new floor!
+      const floorY = this.findFloorY(b.x, b.y) - 0.55;
+      if (b.y < floorY - 0.25) {
+        b.y = Math.min(floorY, b.y + 18 * dt);
+      }
 
       b.progress += growthRate * dt;
       if (b.progress >= 1) {
@@ -1448,7 +1502,7 @@ export class AntColonyEngine {
       } else {
         const sx = 14 + Math.random() * (GRID_W - 28);
         ant.targetX = sx;
-        ant.targetY = this.getSurfaceY(sx) - 0.8;
+        ant.targetY = this.getSurfaceY(sx) - 0.45;
       }
       ant.logMessage = 'Following foraging pheromone gradient toward surface terrain.';
     } else if (r < forageProb + digProb) {
@@ -1482,12 +1536,12 @@ export class AntColonyEngine {
         const fungus = this.chambers.find((c) => c.kind === 'fungus') || nursery;
         ant.task = 'tending_fungus';
         ant.targetX = fungus.x + (Math.random() - 0.5) * 8;
-        ant.targetY = fungus.y + (Math.random() - 0.5) * 4;
+        ant.targetY = this.findFloorY(ant.targetX, fungus.y) - 1.0;
         ant.logMessage = 'Cultivating symbiotic Leucoagaricus mycelium in Fungus Garden.';
       } else {
         ant.task = 'tending_brood';
         ant.targetX = nursery.x + (Math.random() - 0.5) * 10;
-        ant.targetY = nursery.y + 1.5 + (Math.random() - 0.5) * 3.5;
+        ant.targetY = this.findFloorY(ant.targetX, nursery.y) - 1.0;
         ant.logMessage = 'Grooming larvae and regulating brood nursery microclimate.';
       }
     }
@@ -1525,33 +1579,37 @@ export class AntColonyEngine {
       return;
     }
 
-    // Queen stays regal inside the Royal Chamber
+    // Queen stays regal and firmly grounded on the Royal Chamber floor
     if (ant.caste === 'queen') {
       const qc = this.chambers[0];
       ant.stateTimer -= dt;
       if (ant.stateTimer <= 0) {
         ant.targetX = qc.x + (Math.random() - 0.5) * 10;
-        ant.targetY = qc.y + 2.2 + (Math.random() - 0.5) * 2.0;
+        ant.targetY = this.findFloorY(ant.targetX, qc.y) - 1.45;
         ant.stateTimer = 5 + Math.random() * 7;
       }
       const dx = ant.targetX - ant.x;
-      const dy = ant.targetY - ant.y;
-      const d = Math.sqrt(dx * dx + dy * dy);
-      if (d > 0.75) {
-        const desiredA = Math.atan2(dy, dx);
-        ant.angle = lerpAngle(ant.angle, desiredA, Math.min(1, dt * 3.5));
+      if (Math.abs(dx) > 0.75) {
+        const dir = dx >= 0 ? 1 : -1;
         const spd = 1.65 * dt;
-        const nx = ant.x + Math.cos(ant.angle) * spd;
-        const ny = ant.y + Math.sin(ant.angle) * spd;
+        const nx = ant.x + dir * spd;
+        const floorY = this.findFloorY(nx, qc.y);
+        const ny = floorY - 1.45;
         if (this.isAir(nx, ny)) {
+          const slopeA = Math.atan2(ny - ant.y, nx - ant.x);
+          ant.angle = this.turnToward(ant.angle, slopeA, 4.0 * dt);
+          const movedDist = Math.hypot(nx - ant.x, ny - ant.y);
           ant.x = nx;
           ant.y = ny;
-          ant.legPhase += spd * 3.8;
+          ant.legPhase += movedDist * 3.8;
           ant.speedNorm = 0.45;
         } else {
           ant.speedNorm = 0.04;
         }
       } else {
+        // Keep feet settled gently on the chamber floor even while resting
+        const restY = this.findFloorY(ant.x, ant.y) - 1.45;
+        ant.y += (restY - ant.y) * Math.min(1, dt * 6);
         ant.speedNorm = 0.04;
       }
       this.updateSmoothRenderFlip(ant, dt);
@@ -1625,7 +1683,7 @@ export class AntColonyEngine {
         if (carried) {
           carried.carriedByAntId = null;
           carried.x = nursery.x + (Math.random() - 0.5) * 10;
-          carried.y = nursery.y + 2.2 + (Math.random() - 0.5) * 2.5;
+          carried.y = this.findFloorY(carried.x, nursery.y) - 0.55;
         }
         ant.carrying = 'none';
         this.assignWorkerTask(ant);
@@ -1652,7 +1710,7 @@ export class AntColonyEngine {
         this.assignWorkerTask(ant);
       } else if (dist(ant.x, ant.y, ant.targetX, ant.targetY) < 3.4 && ant.task === 'tending_brood') {
         ant.targetX = nursery.x + (Math.random() - 0.5) * 10;
-        ant.targetY = nursery.y + 1.5 + (Math.random() - 0.5) * 3.2;
+        ant.targetY = this.findFloorY(ant.targetX, nursery.y) - 1.0;
       }
     } else if (ant.task === 'tending_fungus') {
       const fungus = this.chambers.find((c) => c.kind === 'fungus') || this.chambers[0];
@@ -1660,7 +1718,7 @@ export class AntColonyEngine {
         this.assignWorkerTask(ant);
       } else if (dist(ant.x, ant.y, ant.targetX, ant.targetY) < 3.4) {
         ant.targetX = fungus.x + (Math.random() - 0.5) * 8;
-        ant.targetY = fungus.y + (Math.random() - 0.5) * 3.2;
+        ant.targetY = this.findFloorY(ant.targetX, fungus.y) - 1.0;
       }
     } else if (ant.task === 'alarm_response') {
       ant.mandibleOpen = 0.9;
@@ -1694,25 +1752,18 @@ export class AntColonyEngine {
     // Deposit subtle home pheromone for nest navigation
     this.depositPheromone(ant.x, ant.y, 'home', 0.14 * dt * 6);
 
-    // Smooth continuous Z drift (velocity-damped instead of frame-to-frame white noise!)
-    ant.vz += (Math.random() - 0.5) * 0.45 * dt;
-    ant.vz *= Math.exp(-3.0 * dt);
-    ant.z += ant.vz * dt;
-    if (ant.z > 0.36) {
-      ant.z = 0.36;
-      ant.vz = -Math.abs(ant.vz) * 0.5;
-    } else if (ant.z < -0.36) {
-      ant.z = -0.36;
-      ant.vz = Math.abs(ant.vz) * 0.5;
-    }
-
     const stepDist = baseSpeed * dt;
     const antSurfY = this.getSurfaceY(ant.x);
     const targetSurfY = this.getSurfaceY(ant.targetX);
     const targetOnSurface = ant.targetY <= targetSurfY + 1.8;
-    const onSurface = ant.y <= antSurfY + 0.45;
+    const onSurface = ant.y <= antSurfY + 0.35;
 
     if (onSurface) {
+      // Surface ants stay cleanly within the upper soil strip Z-bounds
+      ant.vz += (Math.random() - 0.5) * 0.4 * dt;
+      ant.vz *= Math.exp(-3.0 * dt);
+      ant.z = clamp(ant.z + ant.vz * dt, -0.34, 0.34);
+
       let goalX = ant.targetX;
       let wantsToEnterTunnel = false;
 
@@ -1744,7 +1795,7 @@ export class AntColonyEngine {
         if (ant.task === 'foraging') {
           const sx = clamp(ant.x + (Math.random() - 0.5) * 46, 12, GRID_W - 12);
           ant.targetX = sx;
-          ant.targetY = this.getSurfaceY(sx) - 0.75;
+          ant.targetY = this.getSurfaceY(sx) - 0.45;
         } else {
           this.assignWorkerTask(ant);
         }
@@ -1754,7 +1805,8 @@ export class AntColonyEngine {
       } else {
         const dir = dx >= 0 ? 1 : -1;
         const nx = clamp(ant.x + dir * stepDist, 5, GRID_W - 6);
-        const ny = this.getSurfaceY(nx) - 0.75;
+        // Feet sit firmly ON the topsoil surface (never hovering in sky!)
+        const ny = this.getSurfaceY(nx) - 0.45;
         const slopeAngle = Math.atan2(ny - ant.y, nx - ant.x);
         ant.angle = this.turnToward(ant.angle, slopeAngle, 5.8 * dt);
         const movedDist = Math.hypot(nx - ant.x, ny - ant.y);
@@ -1767,6 +1819,30 @@ export class AntColonyEngine {
       }
       this.updateSmoothRenderFlip(ant, dt);
       return;
+    }
+
+    // --- FLOOR-HUGGING GRAVITY & BACK-WALL CLINGING (ZERO MID-AIR LEVITATION!) ---
+    const soilDist = this.nearestSoilDist(ant.x, ant.y);
+    const floorY = this.findFloorY(ant.x, ant.y);
+    const heightAboveFloor = Math.max(0, floorY - ant.y);
+
+    if (soilDist > 1.35) {
+      // Stepping off floor/wall into open chamber -> smoothly plant onto recessed back earthen wall!
+      // (-0.58 maps to z = -1.25, legs directly on backWallMesh at z = -1.35)
+      ant.z += (-0.58 - ant.z) * Math.min(1, dt * 16.0);
+      ant.vz = 0;
+    } else {
+      // Feet on solid earthen floor/wall/ceiling -> smoothly roam across the 3D tunnel shelf
+      ant.vz += (Math.random() - 0.5) * 0.36 * dt;
+      ant.vz *= Math.exp(-3.2 * dt);
+      ant.z += ant.vz * dt;
+      if (ant.z > 0.32) {
+        ant.z = 0.32;
+        ant.vz = -Math.abs(ant.vz) * 0.5;
+      } else if (ant.z < -0.46) {
+        ant.z = -0.46;
+        ant.vz = Math.abs(ant.vz) * 0.5;
+      }
     }
 
     // --- CONTINUOUS 3-WHISKER + BOUNDED TURN-RATE UNDERGROUND LOCOMOTION ---
@@ -1823,14 +1899,25 @@ export class AntColonyEngine {
       }
     }
 
+    // Strong natural floor-hugging gravity bias: when walking horizontally across an open chamber
+    // above the floor (and not intentionally climbing steeply upward toward an upper tunnel),
+    // pull trajectory down onto the earthen floor so ants walk on dirt rather than mid-air!
+    const climbingSteeply = Math.sin(desiredAngle) < -0.58;
+    if (!climbingSteeply && heightAboveFloor > 1.25 && heightAboveFloor < 18) {
+      const pull = clamp((heightAboveFloor - 1.0) * 0.45, 0.28, 1.4);
+      const gx = Math.cos(desiredAngle);
+      const gy = Math.sin(desiredAngle) + pull;
+      desiredAngle = Math.atan2(gy, gx);
+    }
+
     // 2. Continuous 3-whisker obstacle sensing (Left -38°, Center 0°, Right +38°)
     const sampleWall = (a: number, dProbe: number): number => {
       const px = ant.x + Math.cos(a) * dProbe;
       const py = ant.y + Math.sin(a) * dProbe;
       if (px < 4 || px >= GRID_W - 4 || py < 4 || py >= GRID_H - 4) return 1;
       const surf = this.getSurfaceY(px);
-      if (!targetOnSurface && py < surf - 0.25) return 1;
-      if (py < surf - 1.4) return 1;
+      if (!targetOnSurface && py < surf - 0.15) return 1;
+      if (py < surf - 0.55) return 1;
       return this.sampleSoilSmooth(px, py);
     };
 
@@ -1869,9 +1956,9 @@ export class AntColonyEngine {
       this.isAir(nx, ny)
     ) {
       const localSurf = this.getSurfaceY(nx);
-      if (ny >= localSurf - 1.4 && (targetOnSurface || ny >= localSurf - 0.35)) {
-        if (ny < localSurf - 0.45 && targetOnSurface) {
-          ny = localSurf - 0.75;
+      if (ny >= localSurf - 0.55 && (targetOnSurface || ny >= localSurf - 0.15)) {
+        if (ny < localSurf - 0.35 && targetOnSurface) {
+          ny = localSurf - 0.45;
         }
         const movedDist = Math.hypot(nx - ant.x, ny - ant.y);
         ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
@@ -2051,13 +2138,23 @@ export class AntColonyEngine {
     const granary = this.chambers[2] || queen;
     const fungus = this.chambers.find((c) => c.kind === 'fungus') || this.chambers[3] || queen;
 
-    if (queen) this.computeBfsField([[Math.round(queen.x), Math.round(queen.y)]], this.distToQueen);
-    if (nursery)
-      this.computeBfsField([[Math.round(nursery.x), Math.round(nursery.y)]], this.distToNursery);
-    if (granary)
-      this.computeBfsField([[Math.round(granary.x), Math.round(granary.y)]], this.distToGranary);
-    if (fungus)
-      this.computeBfsField([[Math.round(fungus.x), Math.round(fungus.y)]], this.distToFungus);
+    // Seed chamber BFS hubs right along chamber floors (never mid-air center!)
+    if (queen) {
+      const qy = Math.round(this.findFloorY(queen.x, queen.y) - 1.5);
+      this.computeBfsField([[Math.round(queen.x), qy]], this.distToQueen);
+    }
+    if (nursery) {
+      const ny = Math.round(this.findFloorY(nursery.x, nursery.y) - 1.5);
+      this.computeBfsField([[Math.round(nursery.x), ny]], this.distToNursery);
+    }
+    if (granary) {
+      const gy = Math.round(this.findFloorY(granary.x, granary.y) - 1.5);
+      this.computeBfsField([[Math.round(granary.x), gy]], this.distToGranary);
+    }
+    if (fungus) {
+      const fy = Math.round(this.findFloorY(fungus.x, fungus.y) - 1.5);
+      this.computeBfsField([[Math.round(fungus.x), fy]], this.distToFungus);
+    }
   }
 
   private computeBfsField(seeds: Array<[number, number]>, out: Int16Array): void {

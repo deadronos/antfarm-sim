@@ -261,10 +261,10 @@ export function buildSurfaceTerrainGeometry(engine: AntColonyEngine): THREE.Buff
       const wx = (gx / GRID_W - 0.5) * WORLD_W;
       const sy = engine.surfaceY[gx];
 
-      // Check if tunnel entrance cuts through surface here — dip slightly into funnel mouth!
+      // Check if tunnel entrance cuts through surface here — subtle dip into funnel mouth!
       const isMouth = engine.soil[Math.floor(sy + 2) * GRID_W + gx] < 0.5;
-      const funnelDip = isMouth ? edgePin * 0.24 : 0;
-      const microHill = edgePin * (Math.sin(gx * 0.14 + vz * 4.5) * 0.1 + Math.cos(gx * 0.31) * 0.04);
+      const funnelDip = isMouth ? edgePin * 0.08 : 0;
+      const microHill = edgePin * (Math.sin(gx * 0.14 + vz * 4.5) * 0.032 + Math.cos(gx * 0.31) * 0.015);
 
       const wy = (0.5 - sy / GRID_H) * WORLD_H + microHill - funnelDip;
       verts.push(wx, wy, wz);
