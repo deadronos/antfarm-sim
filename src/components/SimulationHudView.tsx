@@ -94,6 +94,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
   const [activeTool, setActiveTool] = useState<ToolMode>('dig');
   const [digBrush, setDigBrush] = useState<DigBrushSize>('tunnel');
   const [foodKind, setFoodKind] = useState<FoodKind>(() => SPECIES_MAP[snapshot.speciesId].preferredFood);
+  const [prevSpeciesId, setPrevSpeciesId] = useState(snapshot.speciesId);
   const [overlayMode, setOverlayMode] = useState<OverlayMode>('none');
   const [redLightMode, setRedLightMode] = useState(false);
   const [showChamberLabels, setShowChamberLabels] = useState(true);
@@ -105,9 +106,10 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
   const toolbarRef = useRef<HTMLDivElement>(null);
 
   // Sync preferred food when switching species
-  useEffect(() => {
+  if (prevSpeciesId !== snapshot.speciesId) {
+    setPrevSpeciesId(snapshot.speciesId);
     setFoodKind(SPECIES_MAP[snapshot.speciesId].preferredFood);
-  }, [snapshot.speciesId]);
+  }
 
   // Roving tabindex fallback for vertical role="toolbar" when native focusgroup is unsupported
   useEffect(() => {
