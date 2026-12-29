@@ -62,6 +62,7 @@ export class AntColonyEngine {
   public seedsPct = 66;
   public proteinPct = 58;
   public fungusBiomassPct = 74;
+  public leafMulchStock = 0;
   public moisturePct = 68;
   public temperatureC = 23.4;
   public queenVitality = 98;
@@ -166,6 +167,7 @@ export class AntColonyEngine {
     this.seedsPct = demoMode ? 68 : 60;
     this.proteinPct = demoMode ? 58 : 54;
     this.fungusBiomassPct = demoMode ? 78 : 62;
+    this.leafMulchStock = demoMode && this.speciesId === 'atta_cephalotes' ? 6 : 0;
     this.temperatureC = 23.4;
     this.queenVitality = 98;
     this.day = demoMode ? 14 : 1;
@@ -229,8 +231,19 @@ export class AntColonyEngine {
       seedsPct: this.seedsPct,
       fungusBiomassPct: this.fungusBiomassPct,
       queenCrop: queen ? queen.crop : 0.8,
+      timeOfDayHours: this.timeOfDayHours,
+      temperatureC: this.temperatureC,
+      leafMulchStock: this.leafMulchStock,
       rng: this.rng,
       onDeliverFood: (kind) => this.creditDeliveredFood(kind),
+      onMulchLeaf: (amount) => {
+        const used = Math.min(this.leafMulchStock, amount);
+        if (used > 0) {
+          this.leafMulchStock -= used;
+          this.fungusBiomassPct = clamp(this.fungusBiomassPct + used * 1.15, 0, 100);
+          this.nectarPct = clamp(this.nectarPct + used * 0.45, 0, 100);
+        }
+      },
       onDepositSoilMound: (entX) => this.terrain.depositSoilOnMound(entX, this.rng),
       onAntDied: (ant) => {
         deadAntIds?.add(ant.id);
@@ -299,8 +312,14 @@ export class AntColonyEngine {
     else if (kind === 'seed') this.seedsPct = clamp(this.seedsPct + 1.15, 0, 100);
     else if (kind === 'protein') this.proteinPct = clamp(this.proteinPct + 1.3, 0, 100);
     else if (kind === 'leaf') {
-      this.fungusBiomassPct = clamp(this.fungusBiomassPct + 1.6, 0, 100);
-      this.nectarPct = clamp(this.nectarPct + 0.6, 0, 100);
+      if (SPECIES_MAP[this.speciesId].hasFungusGarden) {
+        // Multi-stage leaf mulching: raw leaf stock is processed into mycelium by fungus gardeners
+        this.leafMulchStock = clamp(this.leafMulchStock + 2.5, 0, 30);
+        this.fungusBiomassPct = clamp(this.fungusBiomassPct + 0.5, 0, 100);
+      } else {
+        this.fungusBiomassPct = clamp(this.fungusBiomassPct + 1.1, 0, 100);
+        this.nectarPct = clamp(this.nectarPct + 0.5, 0, 100);
+      }
     }
   }
 
@@ -576,14 +595,14 @@ export class AntColonyEngine {
     return removed;
   }
 
-  /** Trigger alarm pheromone pulse that mobilizes Major Soldiers */
+  /** Trigger alarm pheromone pulse; emits a diffusing plume that dynamically mobilizes nearby soldiers */
   public triggerAlarm(gx: number, gy: number): void {
     this.alarmLevel = Math.min(1, this.alarmLevel + 0.65);
-    this.fields.emitRadialPheromone(gx, gy, 'alarm', 6, 0.9);
+    this.fields.emitRadialPheromone(gx, gy, 'alarm', 10, 1.0);
 
     let rallied = 0;
     for (const ant of this.ants) {
-      if (ant.caste === 'major' && rallied < 6) {
+      if (ant.caste === 'major' && dist(ant.x, ant.y, gx, gy) < 28 && rallied < 2) {
         ant.task = 'alarm_response';
         ant.targetX = gx;
         ant.targetY = gy;
@@ -593,12 +612,12 @@ export class AntColonyEngine {
         rallied++;
       }
     }
-    if (rallied > 0) {
-      this.addLog(
-        `Alarm pheromone detected! ${rallied} Major Soldiers mobilized to inspect.`,
-        'alarm'
-      );
-    }
+    this.addLog(
+      rallied > 0
+        ? `Alarm pheromone plume emitted! ${rallied} nearby Major Soldiers mobilizing immediately.`
+        : 'Alarm pheromone plume emitted! Diffusing scent alerting nearby Major Soldiers.',
+      'alarm'
+    );
   }
 
   /** Interactive Feed Tool (Honeydew, Seeds, Protein, Leaf Cuttings) */
@@ -826,6 +845,7 @@ export class AntColonyEngine {
       queenVitality: this.queenVitality,
       proteinPct: this.proteinPct,
       moisturePct: this.moisturePct,
+      temperatureC: this.temperatureC,
       rng: this.rng,
       onQueenLayEgg: (cropCost) => {
         if (queen) {

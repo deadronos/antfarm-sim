@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { getCircadianForageMultiplier, selectThermoregulationChamber } from '../AntBehavior';
 import { AntColonyEngine } from '../AntColonyEngine';
+import { computeQ10ThermalFactor } from '../BroodSystem';
 import { GRID_H, GRID_W } from '../config';
 import { createMulberry32 } from '../prng';
 import { ColonyConfig, SpeciesId, SubstrateId } from '../types';
@@ -433,5 +435,153 @@ describe('P2 #14: Closed colony metabolic loops', () => {
     }
     expect(engine.brood.length).toBeGreaterThan(0);
     expect(queen.crop).toBeLessThan(cropBeforeLay);
+  });
+});
+
+describe('P2 #15: 4-channel pheromone chemotaxis (food, home, brood, alarm)', () => {
+  it('dynamically mobilizes patrolling soldiers when encountering diffusing alarmPheromone', () => {
+    const engine = new AntColonyEngine(BASE_CONFIG, true, 1501);
+    const soldier = engine.ants.find((a) => a.caste === 'major')!;
+    expect(soldier).toBeDefined();
+    soldier.task = 'patrolling';
+
+    // Emit alarm pheromone plume directly near the soldier (without hard-assigning via triggerAlarm)
+    engine.fields.emitRadialPheromone(soldier.x + 3, soldier.y, 'alarm', 8, 0.9);
+    engine.step(0.04, 1);
+
+    expect(soldier.task).toBe('alarm_response');
+    expect(soldier.mandibleOpen).toBeGreaterThan(0.5);
+  });
+
+  it('guides surface foragers along foodPheromone and supports brood/home chemotaxis gradients', () => {
+    const engine = new AntColonyEngine(BASE_CONFIG, false, 1502);
+    const forager = engine.ants.find((a) => a.caste === 'minor')!;
+    const startX = 95;
+    const surfY = engine.getSurfaceY(startX) - 0.45;
+
+    forager.task = 'foraging';
+    forager.carrying = 'none';
+    forager.x = startX;
+    forager.y = surfY;
+    forager.targetX = startX - 25; // Initial target is to the left
+    forager.targetY = engine.getSurfaceY(startX - 25) - 0.45;
+    forager.stateTimer = 20;
+
+    // Clear existing food pheromone and place a strong plume to the RIGHT of the forager
+    engine.fields.foodPheromone.fill(0);
+    engine.fields.emitRadialPheromone(
+      startX + 5,
+      engine.getSurfaceY(startX + 5) - 0.45,
+      'food',
+      6,
+      0.95
+    );
+
+    for (let i = 0; i < 12; i++) {
+      engine.step(0.04, 1);
+    }
+    expect(forager.x).toBeGreaterThan(startX);
+
+    // Verify brood and home bilateral chemotaxis helpers respond to gradients
+    engine.fields.broodPheromone.fill(0);
+    engine.fields.emitRadialPheromone(60, 74, 'brood', 5, 0.9);
+    const broodSteer = engine.fields.samplePheromoneSteer(56, 76, 0, 'brood');
+    expect(broodSteer).toBeLessThan(0); // Plume is to the left (-Y) when heading east (0 rad)
+
+    engine.fields.homePheromone.fill(0);
+    engine.fields.emitRadialPheromone(60, 78, 'home', 5, 0.9);
+    const homeSteer = engine.fields.samplePheromoneSteer(56, 76, 0, 'home');
+    expect(homeSteer).toBeGreaterThan(0); // Plume is to the right (+Y) when heading east (0 rad)
+  });
+});
+
+describe('P2 #16: Circadian rhythm, Q10 thermal brood scaling, thermoregulation & species traits', () => {
+  it('scales brood growth rate with Q10 temperature response and differentiates circadian profiles', () => {
+    expect(computeQ10ThermalFactor(27)).toBeGreaterThan(computeQ10ThermalFactor(23.5));
+    expect(computeQ10ThermalFactor(19)).toBeLessThan(computeQ10ThermalFactor(23.5));
+
+    // Lasius niger peaks midday (diurnal), Camponotus peaks at night, Atta stays steady
+    expect(getCircadianForageMultiplier('lasius_niger', 12)).toBeGreaterThan(
+      getCircadianForageMultiplier('lasius_niger', 0)
+    );
+    expect(getCircadianForageMultiplier('camponotus', 0)).toBeGreaterThan(
+      getCircadianForageMultiplier('camponotus', 12)
+    );
+    const attaSpread = Math.abs(
+      getCircadianForageMultiplier('atta_cephalotes', 12) -
+        getCircadianForageMultiplier('atta_cephalotes', 0)
+    );
+    expect(attaSpread).toBeLessThan(0.2);
+
+    // Verify live engine brood progresses faster in warmer ambient temperature
+    const warm = new AntColonyEngine(BASE_CONFIG, false, 1601);
+    const cool = new AntColonyEngine(BASE_CONFIG, false, 1601);
+    const nursery = warm.chambers.find((c) => c.kind === 'nursery')!;
+    const floorY = warm.findFloorY(nursery.x, nursery.y) - 0.55;
+    warm.brood = [{ id: 1, stage: 'egg', progress: 0.1, x: nursery.x, y: floorY, z: 0, carriedByAntId: null }];
+    cool.brood = [{ id: 1, stage: 'egg', progress: 0.1, x: nursery.x, y: floorY, z: 0, carriedByAntId: null }];
+    warm.timeOfDayHours = 13; // Peak afternoon warmth
+    cool.timeOfDayHours = 3; // Pre-dawn cool
+
+    for (let i = 0; i < 40; i++) {
+      warm.step(0.04, 2);
+      cool.step(0.04, 2);
+    }
+    expect(warm.brood[0].progress).toBeGreaterThan(cool.brood[0].progress);
+  });
+
+  it('thermoregulates pupae toward warmer upper chambers and differentiates species nest architecture & Atta mulching', () => {
+    const lasius = new AntColonyEngine(
+      { colonyName: 'Lasius', speciesId: 'lasius_niger', substrateId: 'sandy_loam' },
+      true,
+      1602
+    );
+    const camponotus = new AntColonyEngine(
+      { colonyName: 'Camponotus', speciesId: 'camponotus', substrateId: 'sandy_loam' },
+      true,
+      1602
+    );
+    const atta = new AntColonyEngine(
+      { colonyName: 'Atta', speciesId: 'atta_cephalotes', substrateId: 'forest_humus' },
+      true,
+      1602
+    );
+
+    // Thermoregulation: warm daytime selects an upper excavated chamber for pupae, nursery for larvae
+    const nursery = lasius.chambers.find((c) => c.kind === 'nursery')!;
+    const pupaDest = selectThermoregulationChamber(
+      { id: 1, stage: 'pupa', progress: 0.5, x: nursery.x, y: nursery.y, z: 0, carriedByAntId: null },
+      lasius.chambers,
+      lasius.fields,
+      24.2
+    );
+    const larvaDest = selectThermoregulationChamber(
+      { id: 2, stage: 'larva', progress: 0.5, x: nursery.x, y: nursery.y, z: 0, carriedByAntId: null },
+      lasius.chambers,
+      lasius.fields,
+      24.2
+    );
+    expect(pupaDest).not.toBeNull();
+    expect(pupaDest!.y).toBeLessThan(nursery.y - 10);
+    expect(larvaDest?.kind).toBe('nursery');
+
+    // Distinct species architecture: Camponotus has wider vaulted chambers; Atta has Leaf Mulch Alcove
+    expect(camponotus.chambers[0].radius).toBeGreaterThan(lasius.chambers[0].radius);
+    expect(atta.chambers.some((c) => c.name === 'Leaf Mulch Alcove')).toBe(true);
+
+    // Multi-stage Atta leaf mulching: gardener tending fungus converts leafMulchStock into fungusBiomassPct
+    const fungus = atta.chambers.find((c) => c.kind === 'fungus')!;
+    const gardener = atta.ants.find((a) => a.caste === 'minor')!;
+    atta.leafMulchStock = 5;
+    atta.fungusBiomassPct = 60;
+    gardener.task = 'tending_fungus';
+    gardener.carrying = 'none';
+    gardener.x = fungus.x;
+    gardener.y = atta.findFloorY(fungus.x, fungus.y) - 1.0;
+    gardener.stateTimer = 20;
+
+    atta.step(0.04, 4);
+    expect(atta.leafMulchStock).toBeLessThan(5);
+    expect(atta.fungusBiomassPct).toBeGreaterThan(60);
   });
 });

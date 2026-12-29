@@ -1,8 +1,14 @@
 import { SPECIES_MAP } from './config';
 import { FieldSystem } from './FieldSystem';
+import { clamp } from './math';
 import { RngFn } from './prng';
 import { TerrainGrid } from './TerrainGrid';
 import { AntCaste, AntRole, BroodItem, Chamber, SpeciesId } from './types';
+
+/** Q10 biological thermal scaling (Q10 = 2.1 relative to 23.5°C reference) */
+export function computeQ10ThermalFactor(temperatureC: number): number {
+  return clamp(Math.pow(2.1, (temperatureC - 23.5) / 10), 0.45, 2.2);
+}
 
 export interface BroodUpdateContext {
   speciesId: SpeciesId;
@@ -14,6 +20,7 @@ export interface BroodUpdateContext {
   queenVitality: number;
   proteinPct: number;
   moisturePct: number;
+  temperatureC: number;
   rng: RngFn;
   onQueenLayEgg: (cropCost: number) => void;
   onEclose: (caste: AntCaste, role: AntRole, x: number, y: number, nurseryName: string) => void;
@@ -86,7 +93,7 @@ export class BroodSystem {
       }
     }
 
-    const growthRate =
+    const baseGrowthRate =
       (0.007 + (ctx.proteinPct / 100) * 0.011) * (ctx.moisturePct > 42 ? 1.0 : 0.45);
     const spec = SPECIES_MAP[ctx.speciesId];
 
@@ -94,13 +101,22 @@ export class BroodSystem {
       const b = this.brood[i];
       if (b.carriedByAntId !== null) continue;
 
+      // Individual brood items emit localized brood pheromone so nurses can locate stray eggs/larvae
+      ctx.fields.depositPheromone(b.x, b.y, 'brood', 0.08 * dt);
+
       // Gravity: if the floor beneath a brood item was excavated, settle smoothly onto the new floor
       const floorY = ctx.terrain.findFloorY(b.x, b.y) - 0.55;
       if (b.y < floorY - 0.25) {
         b.y = Math.min(floorY, b.y + 18 * dt);
       }
 
-      b.progress += growthRate * dt;
+      const localTemp = ctx.fields.getLocalTemperatureC(
+        b.y,
+        ctx.terrain.getSurfaceY(b.x),
+        ctx.temperatureC
+      );
+      const q10 = computeQ10ThermalFactor(localTemp);
+      b.progress += baseGrowthRate * q10 * dt;
       if (b.progress >= 1) {
         if (b.stage === 'egg') {
           b.stage = 'larva';

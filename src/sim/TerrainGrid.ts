@@ -117,7 +117,16 @@ export class TerrainGrid {
       }
     }
 
-    // 3. Carve natural branching subterranean architecture
+    // 3. Carve species-differentiated branching subterranean architecture
+    const spec = SPECIES_MAP[speciesId];
+    const isCamponotus = speciesId === 'camponotus';
+    const isLasius = speciesId === 'lasius_niger';
+    const isAtta = speciesId === 'atta_cephalotes';
+
+    const tunnelScale = isCamponotus ? 1.18 : isLasius ? 0.92 : 1.04;
+    const vaultScaleX = isCamponotus ? 1.24 : isLasius ? 0.96 : 1.06;
+    const vaultScaleY = isCamponotus ? 1.18 : isLasius ? 0.95 : 1.05;
+
     const entrance = { x: cxMid, y: Math.floor(this.surfaceY[cxMid]) };
     const antechamber = { x: cxMid - 2, y: 44 };
     const westBend = { x: 56, y: 54 };
@@ -129,34 +138,54 @@ export class TerrainGrid {
     const westGallery = { x: 30, y: 49 };
     const eastLookout = { x: 150, y: 45 };
 
-    this.carveTunnel(entrance.x, entrance.y - 2, antechamber.x, antechamber.y, 3.2, rng);
-    this.carveTunnel(antechamber.x, antechamber.y, 82, 66, 3.0, rng);
-    this.carveTunnel(82, 66, queenPos.x, queenPos.y, 3.2, rng);
-    this.carveTunnel(antechamber.x, antechamber.y, westBend.x, westBend.y, 2.9, rng);
-    this.carveTunnel(westBend.x, westBend.y, nurseryPos.x, nurseryPos.y, 2.9, rng);
-    this.carveTunnel(nurseryPos.x, nurseryPos.y, queenPos.x, queenPos.y, 2.7, rng);
-    this.carveTunnel(antechamber.x, antechamber.y, eastBend.x, eastBend.y, 2.9, rng);
-    this.carveTunnel(eastBend.x, eastBend.y, granaryPos.x, granaryPos.y, 2.9, rng);
-    this.carveTunnel(queenPos.x, queenPos.y, deepPos.x, deepPos.y, 2.7, rng);
-    this.carveTunnel(granaryPos.x, granaryPos.y, deepPos.x, deepPos.y, 2.6, rng);
+    this.carveTunnel(entrance.x, entrance.y - 2, antechamber.x, antechamber.y, 3.2 * tunnelScale, rng);
+    this.carveTunnel(antechamber.x, antechamber.y, 82, 66, 3.0 * tunnelScale, rng);
+    this.carveTunnel(82, 66, queenPos.x, queenPos.y, 3.2 * tunnelScale, rng);
+    this.carveTunnel(antechamber.x, antechamber.y, westBend.x, westBend.y, 2.9 * tunnelScale, rng);
+    this.carveTunnel(westBend.x, westBend.y, nurseryPos.x, nurseryPos.y, 2.9 * tunnelScale, rng);
+    this.carveTunnel(nurseryPos.x, nurseryPos.y, queenPos.x, queenPos.y, 2.7 * tunnelScale, rng);
+    this.carveTunnel(antechamber.x, antechamber.y, eastBend.x, eastBend.y, 2.9 * tunnelScale, rng);
+    this.carveTunnel(eastBend.x, eastBend.y, granaryPos.x, granaryPos.y, 2.9 * tunnelScale, rng);
+    this.carveTunnel(queenPos.x, queenPos.y, deepPos.x, deepPos.y, 2.7 * tunnelScale, rng);
+    this.carveTunnel(granaryPos.x, granaryPos.y, deepPos.x, deepPos.y, 2.6 * tunnelScale, rng);
+
+    // Lasius niger: dense branching labyrinthine cross-corridors
+    if (isLasius) {
+      this.carveTunnel(westBend.x, westBend.y, 82, 66, 2.35, rng);
+      this.carveTunnel(82, 66, eastBend.x, eastBend.y, 2.35, rng);
+      this.carveTunnel(nurseryPos.x + 14, nurseryPos.y + 8, queenPos.x - 10, queenPos.y + 4, 2.25, rng);
+      this.carveTunnel(82, 66, granaryPos.x - 10, granaryPos.y + 4, 2.25, rng);
+    }
+
+    // Atta cephalotes: auxiliary leaf-mulching vestibule above the cavernous Fungus Garden
+    const mulchPos = { x: 112, y: 78 };
+    if (isAtta) {
+      this.carveTunnel(eastBend.x, eastBend.y, mulchPos.x, mulchPos.y, 2.9, rng);
+      this.carveTunnel(mulchPos.x, mulchPos.y, deepPos.x, deepPos.y, 3.0, rng);
+      this.carveOrganicChamber(mulchPos.x, mulchPos.y, 8.6, 5.4);
+    }
 
     if (demoMode) {
-      this.carveTunnel(westBend.x, westBend.y, westGallery.x, westGallery.y, 2.6, rng);
-      this.carveOrganicChamber(westGallery.x, westGallery.y, 8.5, 5.2);
-      this.carveTunnel(eastBend.x, eastBend.y, eastLookout.x, eastLookout.y, 2.6, rng);
-      this.carveOrganicChamber(eastLookout.x, eastLookout.y, 8.2, 5.0);
+      this.carveTunnel(westBend.x, westBend.y, westGallery.x, westGallery.y, 2.6 * tunnelScale, rng);
+      this.carveOrganicChamber(westGallery.x, westGallery.y, 8.5 * vaultScaleX, 5.2 * vaultScaleY);
+      this.carveTunnel(eastBend.x, eastBend.y, eastLookout.x, eastLookout.y, 2.6 * tunnelScale, rng);
+      this.carveOrganicChamber(eastLookout.x, eastLookout.y, 8.2 * vaultScaleX, 5.0 * vaultScaleY);
       const eastMouthY = Math.floor(this.surfaceY[146]);
-      this.carveTunnel(eastLookout.x, eastLookout.y, 146, eastMouthY - 2, 2.5, rng);
+      this.carveTunnel(eastLookout.x, eastLookout.y, 146, eastMouthY - 2, 2.5 * tunnelScale, rng);
     }
 
     // Carve vaulted domed chambers (flat floor + arched ceiling like real ant nests)
-    this.carveOrganicChamber(queenPos.x, queenPos.y, 14.2, 7.6);
-    this.carveOrganicChamber(nurseryPos.x, nurseryPos.y, 12.2, 6.8);
-    this.carveOrganicChamber(granaryPos.x, granaryPos.y, 11.4, 6.4);
-    this.carveOrganicChamber(deepPos.x, deepPos.y, 10.6, 6.2);
-    this.carveOrganicChamber(antechamber.x, antechamber.y, 7.8, 5.2);
+    this.carveOrganicChamber(queenPos.x, queenPos.y, 14.2 * vaultScaleX, 7.6 * vaultScaleY);
+    this.carveOrganicChamber(nurseryPos.x, nurseryPos.y, 12.2 * vaultScaleX, 6.8 * vaultScaleY);
+    this.carveOrganicChamber(granaryPos.x, granaryPos.y, 11.4 * vaultScaleX, 6.4 * vaultScaleY);
+    this.carveOrganicChamber(
+      deepPos.x,
+      deepPos.y,
+      (isAtta ? 14.0 : 10.6) * vaultScaleX,
+      (isAtta ? 7.8 : 6.2) * vaultScaleY
+    );
+    this.carveOrganicChamber(antechamber.x, antechamber.y, 7.8 * vaultScaleX, 5.2 * vaultScaleY);
 
-    const spec = SPECIES_MAP[speciesId];
     const chambers: Chamber[] = [
       {
         id: 'queen',
@@ -164,7 +193,7 @@ export class TerrainGrid {
         kind: 'queen',
         x: queenPos.x,
         y: queenPos.y,
-        radius: 12,
+        radius: Math.round(12 * vaultScaleX * 10) / 10,
         depthCm: this.gridYToDepthCm(queenPos.y),
       },
       {
@@ -173,7 +202,7 @@ export class TerrainGrid {
         kind: 'nursery',
         x: nurseryPos.x,
         y: nurseryPos.y,
-        radius: 10.5,
+        radius: Math.round(10.5 * vaultScaleX * 10) / 10,
         depthCm: this.gridYToDepthCm(nurseryPos.y),
       },
       {
@@ -182,7 +211,7 @@ export class TerrainGrid {
         kind: 'granary',
         x: granaryPos.x,
         y: granaryPos.y,
-        radius: 10,
+        radius: Math.round(10 * vaultScaleX * 10) / 10,
         depthCm: this.gridYToDepthCm(granaryPos.y),
       },
       {
@@ -191,10 +220,22 @@ export class TerrainGrid {
         kind: spec.hasFungusGarden ? 'fungus' : 'compost',
         x: deepPos.x,
         y: deepPos.y,
-        radius: 9.5,
+        radius: Math.round((isAtta ? 12.6 : 9.5) * vaultScaleX * 10) / 10,
         depthCm: this.gridYToDepthCm(deepPos.y),
       },
     ];
+
+    if (isAtta) {
+      chambers.push({
+        id: 'mulch',
+        name: 'Leaf Mulch Alcove',
+        kind: 'excavated',
+        x: mulchPos.x,
+        y: mulchPos.y,
+        radius: 8.2,
+        depthCm: this.gridYToDepthCm(mulchPos.y),
+      });
+    }
 
     if (demoMode) {
       chambers.push(

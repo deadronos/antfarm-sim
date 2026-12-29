@@ -89,10 +89,15 @@ export class NavFlowFields {
     }
     if (ant.task === 'tending_brood' || ant.task === 'carrying_brood') {
       const qc = chambers[0];
-      if (ant.task === 'tending_brood' && qc && dist(ant.targetX, ant.targetY, qc.x, qc.y) < 15) {
+      const nc = chambers[1];
+      if (qc && dist(ant.targetX, ant.targetY, qc.x, qc.y) < 15) {
         return this.distToQueen;
       }
-      return this.distToNursery;
+      if (nc && dist(ant.targetX, ant.targetY, nc.x, nc.y) < 15) {
+        return this.distToNursery;
+      }
+      // Upper thermoregulation chambers use smooth direct steering + whisker wall-following
+      return ant.task === 'tending_brood' ? this.distToNursery : null;
     }
     if (ant.task === 'tending_fungus') {
       return this.distToFungus;

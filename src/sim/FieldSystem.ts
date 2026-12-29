@@ -125,6 +125,73 @@ export class FieldSystem {
     return arr[iy * GRID_W + ix];
   }
 
+  public sampleMoisture(gx: number, gy: number): number {
+    const ix = clamp(Math.floor(gx), 0, GRID_W - 1);
+    const iy = clamp(Math.floor(gy), 0, GRID_H - 1);
+    return this.moisture[iy * GRID_W + ix];
+  }
+
+  /**
+   * Zero-allocation bilateral antenna chemotaxis steering offset (in radians).
+   * Returns a signed angle adjustment toward the stronger pheromone side, or 0 if below threshold.
+   */
+  public samplePheromoneSteer(
+    gx: number,
+    gy: number,
+    heading: number,
+    type: PheromoneChannel,
+    probeDist = 2.6,
+    threshold = 0.04
+  ): number {
+    const pL = this.samplePheromone(
+      gx + Math.cos(heading - 0.55) * probeDist,
+      gy + Math.sin(heading - 0.55) * probeDist,
+      type
+    );
+    const pR = this.samplePheromone(
+      gx + Math.cos(heading + 0.55) * probeDist,
+      gy + Math.sin(heading + 0.55) * probeDist,
+      type
+    );
+    if (pL + pR <= threshold) return 0;
+    return clamp((pR - pL) * 1.35, -0.52, 0.52);
+  }
+
+  /**
+   * Zero-allocation 2D central-difference uphill gradient angle for diffusing plumes (e.g. alarm, brood).
+   * Returns angle in radians if signal exceeds minStrength, otherwise null.
+   */
+  public sampleGradientAngle(
+    gx: number,
+    gy: number,
+    type: PheromoneChannel,
+    radius = 3.0,
+    minStrength = 0.04
+  ): number | null {
+    const pE = this.samplePheromone(gx + radius, gy, type);
+    const pW = this.samplePheromone(gx - radius, gy, type);
+    const pS = this.samplePheromone(gx, gy + radius, type);
+    const pN = this.samplePheromone(gx, gy - radius, type);
+    const peak = Math.max(pE, pW, pS, pN, this.samplePheromone(gx, gy, type));
+    if (peak < minStrength) return null;
+    const dx = pE - pW;
+    const dy = pS - pN;
+    if (dx * dx + dy * dy < 1e-5) return null;
+    return Math.atan2(dy, dx);
+  }
+
+  /**
+   * Depth-stratified microclimate temperature (°C): upper chambers warm more during daytime
+   * and cool faster at night, while deep chambers remain thermally buffered.
+   */
+  public getLocalTemperatureC(gy: number, surfaceY: number, ambientTempC: number): number {
+    const depthNorm = clamp((gy - surfaceY) / (GRID_H - SURFACE_BASE_Y), 0, 1);
+    const deepBaseline = 22.2;
+    const surfaceRadiantBias = (ambientTempC - 23.35) * 1.15;
+    const surfaceEffective = ambientTempC + surfaceRadiantBias;
+    return surfaceEffective * (1 - depthNorm * 0.68) + deepBaseline * (depthNorm * 0.68);
+  }
+
   public applyMist(terrain: TerrainGrid, centerX: number, spread: number): void {
     const minX = Math.max(2, Math.floor(centerX - spread));
     const maxX = Math.min(GRID_W - 3, Math.ceil(centerX + spread));

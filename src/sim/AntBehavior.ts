@@ -33,10 +33,72 @@ export interface BehaviorContext {
   seedsPct: number;
   fungusBiomassPct: number;
   queenCrop: number;
+  timeOfDayHours: number;
+  temperatureC: number;
+  leafMulchStock: number;
   rng: RngFn;
   onDeliverFood: (kind: FoodKind) => void;
+  onMulchLeaf: (amount: number) => void;
   onDepositSoilMound: (entranceX: number) => void;
   onAntDied: (ant: AntEntity) => void;
+}
+
+/**
+ * Species-specific circadian foraging rhythm multiplier:
+ * - Lasius niger: diurnal (daytime peak)
+ * - Camponotus: crepuscular/nocturnal (dusk/night peak)
+ * - Atta cephalotes: tropical steady (mild circadian ripple)
+ */
+export function getCircadianForageMultiplier(speciesId: SpeciesId, timeOfDayHours: number): number {
+  const profile = SPECIES_MAP[speciesId].circadianProfile;
+  if (profile === 'diurnal') {
+    return 0.78 + 0.36 * Math.max(0, Math.sin(((timeOfDayHours - 6) / 24) * Math.PI * 2));
+  }
+  if (profile === 'crepuscular_nocturnal') {
+    return 0.78 + 0.36 * Math.max(0, Math.sin(((timeOfDayHours - 18) / 24) * Math.PI * 2));
+  }
+  return 0.96 + 0.08 * Math.sin(((timeOfDayHours - 8) / 24) * Math.PI * 2);
+}
+
+/**
+ * Chooses the optimal chamber for brood thermoregulation & microclimate care:
+ * - Pupae prefer warmer, moderately drier upper chambers when ambient temperature is warm.
+ * - Eggs and larvae prefer the moister, thermally buffered Brood Nursery (or deeper moist vault).
+ */
+export function selectThermoregulationChamber(
+  brood: BroodItem,
+  chambers: Chamber[],
+  fields: FieldSystem,
+  temperatureC: number
+): Chamber | null {
+  const nursery = chambers.find((c) => c.kind === 'nursery') || chambers[1] || chambers[0];
+  if (!nursery) return null;
+
+  if (brood.stage === 'pupa' && temperatureC >= 23.4) {
+    // Look for a warmer upper excavated chamber with moderate humidity
+    let bestUpper: Chamber | null = null;
+    for (const c of chambers) {
+      if (c.kind === 'excavated' && c.y < nursery.y - 12) {
+        const m = fields.sampleMoisture(c.x, c.y);
+        if (m < 0.78 && (!bestUpper || c.y < bestUpper.y)) {
+          bestUpper = c;
+        }
+      }
+    }
+    if (bestUpper) return bestUpper;
+  }
+
+  // Larvae, eggs, and cool-night pupae belong in the moist, thermally buffered Brood Nursery
+  if (brood.stage === 'larva') {
+    const nurseryMoist = fields.sampleMoisture(nursery.x, nursery.y);
+    if (nurseryMoist < 0.45) {
+      const queen = chambers.find((c) => c.kind === 'queen');
+      if (queen && fields.sampleMoisture(queen.x, queen.y) > nurseryMoist + 0.08) {
+        return queen;
+      }
+    }
+  }
+  return nursery;
 }
 
 export function createAnt(
@@ -98,7 +160,9 @@ export function assignWorkerTask(ant: AntEntity, ctx: BehaviorContext): void {
   }
 
   const r = ctx.rng();
-  const forageProb = ctx.focus === 'forage' ? 0.65 : ctx.focus === 'excavate' ? 0.2 : 0.44;
+  const baseForageProb = ctx.focus === 'forage' ? 0.65 : ctx.focus === 'excavate' ? 0.2 : 0.44;
+  const circadianScale = getCircadianForageMultiplier(ctx.speciesId, ctx.timeOfDayHours);
+  const forageProb = clamp(baseForageProb * circadianScale, 0.16, 0.74);
   const digProb = ctx.focus === 'excavate' ? 0.62 : ctx.focus === 'forage' ? 0.18 : 0.34;
 
   if (r < forageProb) {
@@ -139,6 +203,13 @@ export function assignWorkerTask(ant: AntEntity, ctx: BehaviorContext): void {
         dist(b.x, b.y, queenChamber.x, queenChamber.y) < 12 &&
         dist(b.x, b.y, nursery.x, nursery.y) > 18
     );
+    // Check for brood thermoregulation candidate (e.g., pupa to warm upper chamber, larva to moist nursery)
+    const thermoCandidate = ctx.brood.find((b) => {
+      if (b.carriedByAntId !== null) return false;
+      const ideal = selectThermoregulationChamber(b, ctx.chambers, ctx.fields, ctx.temperatureC);
+      return ideal !== null && dist(b.x, b.y, ideal.x, ideal.y) > 18;
+    });
+
     if (ctx.queenCrop < 0.72 && ant.crop >= 0.55 && ctx.rng() < 0.65) {
       ant.task = 'tending_brood';
       ant.targetX = queenChamber.x + (ctx.rng() - 0.5) * 6;
@@ -149,7 +220,12 @@ export function assignWorkerTask(ant: AntEntity, ctx: BehaviorContext): void {
       ant.targetX = strayEgg.x;
       ant.targetY = strayEgg.y;
       ant.logMessage = 'Moving to Royal Chamber to carry newly laid egg to Brood Nursery.';
-    } else if (spec.hasFungusGarden && ctx.rng() < 0.35) {
+    } else if (thermoCandidate && ctx.rng() < 0.45) {
+      ant.task = 'tending_brood';
+      ant.targetX = thermoCandidate.x;
+      ant.targetY = thermoCandidate.y;
+      ant.logMessage = `Sensing brood microclimate; moving to thermoregulate ${thermoCandidate.stage}.`;
+    } else if (spec.hasFungusGarden && (ctx.leafMulchStock > 0.5 || ctx.rng() < 0.35)) {
       const fungus = ctx.chambers.find((c) => c.kind === 'fungus') || nursery;
       ant.task = 'tending_fungus';
       ant.targetX = fungus.x + (ctx.rng() - 0.5) * 8;
@@ -293,6 +369,28 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
 
   ant.stateTimer -= dt;
 
+  // Dynamic alarm pheromone detection for Major Soldiers (emergent mobilization)
+  if (ant.caste === 'major' && ant.task !== 'alarm_response') {
+    const localAlarm = Math.max(
+      ctx.fields.samplePheromone(ant.x, ant.y, 'alarm'),
+      ctx.fields.samplePheromone(ant.x + 3, ant.y, 'alarm'),
+      ctx.fields.samplePheromone(ant.x - 3, ant.y, 'alarm'),
+      ctx.fields.samplePheromone(ant.x, ant.y + 3, 'alarm'),
+      ctx.fields.samplePheromone(ant.x, ant.y - 3, 'alarm')
+    );
+    if (localAlarm > 0.14) {
+      ant.task = 'alarm_response';
+      ant.stateTimer = 7.5;
+      ant.mandibleOpen = 1;
+      const gradAngle = ctx.fields.sampleGradientAngle(ant.x, ant.y, 'alarm', 3.5, 0.04);
+      if (gradAngle !== null) {
+        ant.targetX = clamp(ant.x + Math.cos(gradAngle) * 18, 8, GRID_W - 8);
+        ant.targetY = clamp(ant.y + Math.sin(gradAngle) * 18, SURFACE_BASE_Y - 2, GRID_H - 8);
+      }
+      ant.logMessage = 'Detected diffusing alarm pheromone plume; mobilizing to defend!';
+    }
+  }
+
   // --- TASK STATE MACHINE ---
   if (ant.task === 'foraging') {
     for (const drop of ctx.foodDrops) {
@@ -401,18 +499,27 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       }
     }
   } else if (ant.task === 'carrying_brood') {
-    const nursery = ctx.chambers[1] || ctx.chambers[0];
+    const fallbackNursery = ctx.chambers[1] || ctx.chambers[0];
+    let destChamber = fallbackNursery;
+    let bestD = Infinity;
+    for (const c of ctx.chambers) {
+      const d = dist(ant.targetX, ant.targetY, c.x, c.y);
+      if (d < bestD) {
+        bestD = d;
+        destChamber = c;
+      }
+    }
     const carried = ctx.brood.find((b) => b.carriedByAntId === ant.id);
     if (carried) {
       carried.x = ant.x + Math.cos(ant.angle) * 1.4;
       carried.y = ant.y + Math.sin(ant.angle) * 1.4;
       carried.z = ant.z;
     }
-    if (dist(ant.x, ant.y, nursery.x, nursery.y) < 7.5 || !carried) {
+    if (dist(ant.x, ant.y, destChamber.x, destChamber.y) < 7.5 || !carried) {
       if (carried) {
         carried.carriedByAntId = null;
-        carried.x = nursery.x + (ctx.rng() - 0.5) * 10;
-        carried.y = ctx.terrain.findFloorY(carried.x, nursery.y) - 0.55;
+        carried.x = destChamber.x + (ctx.rng() - 0.5) * 9;
+        carried.y = ctx.terrain.findFloorY(carried.x, destChamber.y) - 0.55;
       }
       ant.carrying = 'none';
       assignWorkerTask(ant, ctx);
@@ -420,19 +527,24 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
   } else if (ant.task === 'tending_brood') {
     const nursery = ctx.chambers[1] || ctx.chambers[0];
     if (ant.carrying === 'none') {
-      const egg = ctx.brood.find(
-        (b) =>
-          b.carriedByAntId === null &&
-          dist(ant.x, ant.y, b.x, b.y) < 4.5 &&
-          dist(b.x, b.y, nursery.x, nursery.y) > 16
-      );
-      if (egg) {
-        egg.carriedByAntId = ant.id;
+      const candidate = ctx.brood.find((b) => {
+        if (b.carriedByAntId !== null || dist(ant.x, ant.y, b.x, b.y) >= 4.8) return false;
+        const ideal = selectThermoregulationChamber(b, ctx.chambers, ctx.fields, ctx.temperatureC);
+        return ideal !== null && dist(b.x, b.y, ideal.x, ideal.y) > 16;
+      });
+      if (candidate) {
+        const ideal =
+          selectThermoregulationChamber(candidate, ctx.chambers, ctx.fields, ctx.temperatureC) ||
+          nursery;
+        candidate.carriedByAntId = ant.id;
         ant.carrying = 'brood';
         ant.task = 'carrying_brood';
-        ant.targetX = nursery.x;
-        ant.targetY = nursery.y;
-        ant.logMessage = `Carrying newly laid ${egg.stage} gently in mandibles to ${nursery.name}.`;
+        ant.targetX = ideal.x;
+        ant.targetY = ideal.y;
+        ant.logMessage =
+          candidate.stage === 'pupa' && ideal.y < nursery.y - 10
+            ? `Thermoregulating pupa: moving to warmer upper ${ideal.name}.`
+            : `Carrying ${candidate.stage} gently in mandibles to ${ideal.name}.`;
       }
     }
     if (ant.stateTimer <= 0 && ant.task === 'tending_brood') {
@@ -446,6 +558,11 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
     }
   } else if (ant.task === 'tending_fungus') {
     const fungus = ctx.chambers.find((c) => c.kind === 'fungus') || ctx.chambers[0];
+    if (ctx.leafMulchStock > 0 && dist(ant.x, ant.y, fungus.x, fungus.y) < 11) {
+      ctx.onMulchLeaf(dt * 0.45);
+      ant.mandibleOpen = 0.65;
+      ant.logMessage = 'Mulching harvested leaf fragments into living Leucoagaricus mycelium.';
+    }
     if (ant.stateTimer <= 0) {
       assignWorkerTask(ant, ctx);
     } else if (dist(ant.x, ant.y, ant.targetX, ant.targetY) < 3.4) {
