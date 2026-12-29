@@ -333,6 +333,23 @@ export class TerrainGrid {
     return v0 * (1 - ty) + v1 * ty;
   }
 
+  /**
+   * Zero-allocation central-difference soil density gradient pointing INTO solid soil.
+   * Writes (gx, gy) into `out` and returns the gradient magnitude.
+   */
+  public sampleSoilGradientOut(
+    x: number,
+    y: number,
+    out: { gx: number; gy: number },
+    step = 1.25
+  ): number {
+    const gx = this.sampleSoilSmooth(x + step, y) - this.sampleSoilSmooth(x - step, y);
+    const gy = this.sampleSoilSmooth(x, y + step) - this.sampleSoilSmooth(x, y - step);
+    out.gx = gx;
+    out.gy = gy;
+    return Math.hypot(gx, gy);
+  }
+
   public isAir(gx: number, gy: number): boolean {
     const ix = Math.floor(gx);
     const iy = Math.floor(gy);
@@ -489,7 +506,49 @@ export class TerrainGrid {
     this.terrainVersion++;
   }
 
-  /** Dry sandy ceiling overhangs gently trickle fine sand grains down to form vaulted arches */
+  /**
+   * Deposit loosened ceiling sand onto the floor below as a small 3-column talus pile,
+   * spilling upward if a floor cell reaches 1.0 density so total soil mass is conserved.
+   */
+  private depositTalusMass(cx: number, ceilingY: number, totalMass: number): number {
+    let deposited = 0;
+    const minDepositY = ceilingY + 2;
+
+    const depositColumn = (colX: number, share: number): number => {
+      if (colX < 3 || colX >= GRID_W - 3 || share <= 0) return 0;
+      const floorY = this.findFloorY(colX, ceilingY + 1);
+      const startY = clamp(Math.floor(floorY), minDepositY, GRID_H - 4);
+      let rem = share;
+      let colAdded = 0;
+      for (let ty = startY; ty >= minDepositY && rem > 1e-6; ty--) {
+        const tIdx = ty * GRID_W + colX;
+        if (this.rockMask[tIdx] === 1) continue;
+        const room = 1 - this.soil[tIdx];
+        if (room > 1e-6) {
+          const add = Math.min(room, rem);
+          this.soil[tIdx] += add;
+          rem -= add;
+          colAdded += add;
+        }
+      }
+      return colAdded;
+    };
+
+    const centerTarget = totalMass * 0.6;
+    const flankTarget = totalMass * 0.2;
+    deposited += depositColumn(cx, centerTarget);
+    deposited += depositColumn(cx - 1, flankTarget);
+    deposited += depositColumn(cx + 1, flankTarget);
+
+    // If flanks couldn't absorb their full share, spill any remaining mass onto the center column
+    const leftover = totalMass - deposited;
+    if (leftover > 1e-6) {
+      deposited += depositColumn(cx, leftover);
+    }
+    return deposited;
+  }
+
+  /** Dry sandy ceiling overhangs gently slump and deposit loosened sand onto the floor below (mass-conserving) */
   public stepGeotechnicalSettling(
     substrateId: SubstrateId,
     moisturePct: number,
@@ -515,7 +574,12 @@ export class TerrainGrid {
         this.soil[idx + GRID_W * 2] < 0.5 &&
         moistureField[idx] < 0.52
       ) {
-        this.soil[idx] = 0.35;
+        const prevMass = this.soil[idx];
+        const loosenedMass = prevMass - 0.35;
+        const deposited = this.depositTalusMass(x, y, loosenedMass);
+        if (deposited <= 1e-6) continue;
+
+        this.soil[idx] = Math.max(0.35, prevMass - deposited);
         this.soilDirty = true;
         this.terrainVersion++;
         onParticle({

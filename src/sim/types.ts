@@ -87,6 +87,8 @@ export interface AntEntity {
   vz: number;
   angle: number;
   renderFlip: number; // smoothly interpolated -1..+1 roll sign to avoid vertical shaft flip snaps
+  surfaceNormalAngle: number; // smooth outward local soil normal angle (rad, pointing into air)
+  wallRoll: number; // smooth local spine roll (rad) blending floor/sloped-wall/ceiling & back-wall clinging
   wallSlideDir: number; // +1 or -1 persistent obstacle slide side
   stuckTimer: number;
   anchorX: number;

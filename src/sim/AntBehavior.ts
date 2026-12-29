@@ -123,6 +123,8 @@ export function createAnt(
     vz: 0,
     angle: startAngle,
     renderFlip: Math.cos(startAngle) < 0 ? -1 : 1,
+    surfaceNormalAngle: -Math.PI * 0.5,
+    wallRoll: Math.cos(startAngle) < 0 ? Math.PI - 0.35 : 0.35,
     wallSlideDir: rng() < 0.5 ? 1 : -1,
     stuckTimer: 0,
     anchorX: x,
@@ -323,7 +325,7 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
     ant.mandibleOpen = 0.65 + Math.sin(ant.antennaPhase) * 0.2;
     const desiredFace = Math.atan2(ant.targetY - ant.y, ant.targetX - ant.x);
     ant.angle = turnToward(ant.angle, desiredFace, 5.0 * dt);
-    updateSmoothRenderFlip(ant, dt);
+    updateSmoothRenderFlip(ant, dt, ctx.terrain);
     if (ant.stateTimer <= 0) {
       ant.partnerId = null;
       if (ant.caste === 'major') ant.task = 'patrolling';
@@ -364,7 +366,7 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       ant.y += (restY - ant.y) * Math.min(1, dt * 6);
       ant.speedNorm = 0.04;
     }
-    updateSmoothRenderFlip(ant, dt);
+    updateSmoothRenderFlip(ant, dt, ctx.terrain);
     return true;
   }
 

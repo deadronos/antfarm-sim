@@ -796,11 +796,11 @@ export class AntColonyEngine {
     );
     this.deathLogCooldown = Math.max(0, this.deathLogCooldown - dt);
 
-    // Periodic 2D pheromone diffusion + moisture percolation
+    // Periodic cavity-aware 2D pheromone diffusion + soil-only moisture percolation
     this.fieldTickTimer += dt;
     if (this.fieldTickTimer >= 0.3) {
       this.fieldTickTimer = 0;
-      this.fields.stepPheromonesAndMoisture();
+      this.fields.stepPheromonesAndMoisture(this.terrain, this.substrateId);
     }
 
     // Subtle sand ceiling rounding/settling in very dry sandy loam
@@ -914,9 +914,17 @@ export class AntColonyEngine {
       this.particles.push(particle);
     });
 
-    // Clean up depleted food drops
+    // Settle food drops smoothly onto the floor below whenever underlying soil is excavated, and prune depleted drops
     for (let i = this.foodDrops.length - 1; i >= 0; i--) {
-      if (this.foodDrops[i].amount <= 0) this.foodDrops.splice(i, 1);
+      const f = this.foodDrops[i];
+      if (f.amount <= 0) {
+        this.foodDrops.splice(i, 1);
+        continue;
+      }
+      const floorY = this.terrain.findFloorY(f.x, f.y) - 0.45;
+      if (f.y < floorY - 0.15) {
+        f.y = Math.min(floorY, f.y + 18 * dt);
+      }
     }
   }
 
