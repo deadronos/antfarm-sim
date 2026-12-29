@@ -25,6 +25,7 @@ import {
   FieldLogEntry,
   FoodDrop,
   FoodKind,
+  HeatingPadMode,
   SoilParticle,
   SpeciesId,
   SubstrateId,
@@ -37,6 +38,7 @@ export class AntColonyEngine {
   public speciesId: SpeciesId;
   public substrateId: SubstrateId;
   public focus: ColonyFocus = 'balanced';
+  public heatingPad: HeatingPadMode = 'off';
 
   public readonly width = GRID_W;
   public readonly height = GRID_H;
@@ -160,6 +162,7 @@ export class AntColonyEngine {
     this.speciesId = config.speciesId;
     this.substrateId = config.substrateId;
     this.focus = 'balanced';
+    this.heatingPad = 'off';
     if (seed !== undefined) this.seed = seed >>> 0;
     this.rng = createMulberry32(this.seed);
 
@@ -526,6 +529,83 @@ export class AntColonyEngine {
   public getSurfaceDistance(gx: number, gy: number): number {
     return this.nav.getSurfaceDistance(gx, gy);
   }
+  public getLocalTemperatureC(gx: number, gy: number): number {
+    return this.fields.getLocalTemperatureC(
+      gy,
+      this.terrain.getSurfaceY(gx),
+      this.temperatureC,
+      gx,
+      this.heatingPad
+    );
+  }
+  public setHeatingPad(mode: HeatingPadMode): void {
+    if (this.heatingPad === mode) return;
+    this.heatingPad = mode;
+    const msg =
+      mode === 'off'
+        ? 'Lab heating pad turned off; ambient depth gradient restored.'
+        : `Lab heating pad warming ${mode} wall (+4.2°C lateral gradient for brood thermoregulation).`;
+    this.addLog(msg, 'climate');
+  }
+  public cycleSelectedAnt(direction: 1 | -1): AntEntity | null {
+    if (this.ants.length === 0) return null;
+    const idx = this.ants.findIndex((a) => a.id === this.selectedAntId);
+    const nextIdx =
+      idx === -1 ? 0 : (idx + direction + this.ants.length) % this.ants.length;
+    const next = this.ants[nextIdx];
+    this.selectedAntId = next.id;
+    return next;
+  }
+
+  /** Interactive Fill / Pack Soil Tool */
+  public packSoilAt(gx: number, gy: number, radius = 4.6): number {
+    const clampedX = clamp(gx, 6, GRID_W - 7);
+    const clampedY = clamp(gy, SURFACE_BASE_Y, GRID_H - 7);
+    const added = this.terrain.packSmoothOval(clampedX, clampedY, radius, radius * 0.9);
+    if (added > 0) {
+      this.nav.markDirty(true);
+      const sub = SUBSTRATE_MAP[this.substrateId];
+      const count = Math.min(18, Math.max(4, Math.floor(added * 0.35)));
+      for (let i = 0; i < count; i++) {
+        this.particles.push({
+          x: clampedX + (this.rng() - 0.5) * radius * 1.1,
+          y: clampedY + (this.rng() - 0.5) * radius * 0.9,
+          z: (this.rng() - 0.5) * 0.6,
+          vx: (this.rng() - 0.5) * 8,
+          vy: -2 - this.rng() * 6,
+          vz: (this.rng() - 0.5) * 1.8,
+          life: 0,
+          maxLife: 0.38 + this.rng() * 0.3,
+          color: sub.strataColors[Math.floor(this.rng() * sub.strataColors.length)],
+          size: 0.2 + this.rng() * 0.2,
+          kind: 'soil',
+        });
+      }
+
+      // Gently nudge any ants caught inside newly packed soil to nearby open air
+      for (const ant of this.ants) {
+        if (!this.terrain.isSoil(ant.x, ant.y)) continue;
+        let escaped = false;
+        for (let r = 2; r <= 12 && !escaped; r += 2) {
+          for (let a = 0; a < 8; a++) {
+            const ang = (a / 8) * Math.PI * 2;
+            const nx = clamp(ant.x + Math.cos(ang) * r, 5, GRID_W - 6);
+            const ny = clamp(ant.y + Math.sin(ang) * r, 5, GRID_H - 6);
+            if (this.terrain.isAir(nx, ny)) {
+              ant.x = nx;
+              ant.y = ny;
+              escaped = true;
+              break;
+            }
+          }
+        }
+        if (!escaped) {
+          ant.y = this.terrain.getSurfaceY(ant.x) - 0.85;
+        }
+      }
+    }
+    return added;
+  }
 
   /** Interactive Dig Tool */
   public carveAt(gx: number, gy: number, radius = 5.4, registerChamber = true): number {
@@ -850,6 +930,7 @@ export class AntColonyEngine {
       proteinPct: this.proteinPct,
       moisturePct: this.moisturePct,
       temperatureC: this.temperatureC,
+      heatingPad: this.heatingPad,
       rng: this.rng,
       onQueenLayEgg: (cropCost) => {
         if (queen) {
@@ -986,7 +1067,9 @@ export class AntColonyEngine {
       colonyName: this.colonyName,
       speciesId: this.speciesId,
       substrateId: this.substrateId,
+      seed: this.seed,
       focus: this.focus,
+      heatingPad: this.heatingPad,
       population: this.ants.length + this.broodSystem.brood.length,
       adultCount: this.ants.length,
       minorCount,

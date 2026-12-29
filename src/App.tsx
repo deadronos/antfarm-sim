@@ -1,6 +1,13 @@
 import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { SimulationHudView } from './components/SimulationHudView';
 import { AntColonyEngine } from './sim/AntColonyEngine';
+import {
+  clearColonyStorage,
+  decodeSeedCode,
+  deserializeColony,
+  loadColonyFromStorage,
+  saveColonyToStorage,
+} from './sim/persistence';
 import { ColonyConfig, ColonySnapshot, SimSpeed, ViewScreen } from './sim/types';
 
 const ColonyDashboardView = lazy(() =>
@@ -23,12 +30,20 @@ const DEFAULT_CONFIG: ColonyConfig = {
 };
 
 export const App: React.FC = () => {
-  // Launch directly into the live full-bleed 3D formicarium diorama!
   const [screen, setScreen] = useState<ViewScreen>('sim');
-  const [config, setConfig] = useState<ColonyConfig>(DEFAULT_CONFIG);
   const [speed, setSpeed] = useState<SimSpeed>(1);
 
-  const [engine] = useState<AntColonyEngine>(() => new AntColonyEngine(DEFAULT_CONFIG, true));
+  const [engine] = useState<AntColonyEngine>(() => {
+    const eng = new AntColonyEngine(DEFAULT_CONFIG, true);
+    loadColonyFromStorage(eng);
+    return eng;
+  });
+
+  const [config, setConfig] = useState<ColonyConfig>(() => ({
+    colonyName: engine.colonyName,
+    speciesId: engine.speciesId,
+    substrateId: engine.substrateId,
+  }));
 
   const [snapshot, setSnapshot] = useState<ColonySnapshot>(() => engine.getSnapshot());
 
@@ -47,11 +62,75 @@ export const App: React.FC = () => {
     return () => window.clearInterval(interval);
   }, [engine, screen, speed]);
 
-  const handleLaunchColony = (demoMode: boolean) => {
-    engine.reset(config, demoMode);
+  // Periodic localStorage autosave (~15s) + page hide flush
+  useEffect(() => {
+    const autosaveId = window.setInterval(() => {
+      saveColonyToStorage(engine);
+    }, 15_000);
+
+    const flushSave = () => {
+      saveColonyToStorage(engine);
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') flushSave();
+    };
+    window.addEventListener('beforeunload', flushSave);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.clearInterval(autosaveId);
+      window.removeEventListener('beforeunload', flushSave);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, [engine]);
+
+  const handleLaunchColony = (demoMode: boolean, explicitSeed?: number) => {
+    engine.reset(config, demoMode, explicitSeed);
+    saveColonyToStorage(engine);
     setSpeed(1);
     refreshSnapshot();
     setScreen('sim');
+  };
+
+  const handleApplySeedCode = (code: string): boolean => {
+    const decoded = decodeSeedCode(code);
+    if (!decoded) return false;
+    const nextConfig: ColonyConfig = {
+      colonyName: config.colonyName || DEFAULT_CONFIG.colonyName,
+      speciesId: decoded.speciesId,
+      substrateId: decoded.substrateId,
+    };
+    setConfig(nextConfig);
+    engine.reset(nextConfig, true, decoded.seed);
+    saveColonyToStorage(engine);
+    setSpeed(1);
+    refreshSnapshot();
+    setScreen('sim');
+    return true;
+  };
+
+  const handleImportJson = (payload: unknown): { ok: true } | { ok: false; error: string } => {
+    const res = deserializeColony(engine, payload);
+    if (res.ok) {
+      setConfig({
+        colonyName: engine.colonyName,
+        speciesId: engine.speciesId,
+        substrateId: engine.substrateId,
+      });
+      saveColonyToStorage(engine);
+      refreshSnapshot();
+    }
+    return res;
+  };
+
+  const handleManualSave = (): boolean => {
+    return saveColonyToStorage(engine);
+  };
+
+  const handleResetAutosave = () => {
+    clearColonyStorage();
+    engine.reset(DEFAULT_CONFIG, true);
+    setConfig(DEFAULT_CONFIG);
+    refreshSnapshot();
   };
 
   const handleOpenDashboard = () => {
@@ -64,9 +143,16 @@ export const App: React.FC = () => {
       <Suspense fallback={<ViewLoadingFallback />}>
         <ColonySetupView
           config={config}
+          activeSeed={snapshot.seed}
           onChangeConfig={setConfig}
           onLaunchYoung={() => handleLaunchColony(false)}
           onLaunchMature={() => handleLaunchColony(true)}
+          onApplySeedCode={handleApplySeedCode}
+          onImportJson={(payload) => {
+            const res = handleImportJson(payload);
+            if (res.ok) setScreen('sim');
+            return res;
+          }}
           onReturnToSim={() => setScreen('sim')}
         />
       </Suspense>
@@ -82,6 +168,9 @@ export const App: React.FC = () => {
           onOpenSetup={() => setScreen('setup')}
           onOpenTerrarium={() => setScreen('sim')}
           onForceRefresh={refreshSnapshot}
+          onManualSave={handleManualSave}
+          onImportJson={handleImportJson}
+          onResetAutosave={handleResetAutosave}
         />
       </Suspense>
     );

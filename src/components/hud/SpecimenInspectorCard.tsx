@@ -77,6 +77,7 @@ interface SpecimenInspectorCardProps {
   collapsed: boolean;
   onToggleCollapsed: (collapsed: boolean) => void;
   onToggleFollow: () => void;
+  onCycleSpecimen: (direction: -1 | 1) => void;
 }
 
 export const SpecimenInspectorCard: React.FC<SpecimenInspectorCardProps> = ({
@@ -88,6 +89,7 @@ export const SpecimenInspectorCard: React.FC<SpecimenInspectorCardProps> = ({
   collapsed,
   onToggleCollapsed,
   onToggleFollow,
+  onCycleSpecimen,
 }) => {
   const taskMeta = specimen ? formatTask(specimen.task) : formatTask('foraging');
   const specimenTitle = specimen
@@ -134,16 +136,40 @@ export const SpecimenInspectorCard: React.FC<SpecimenInspectorCardProps> = ({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => onToggleCollapsed(true)}
-              aria-label="Minimize specimen card"
-              className="text-stone-400 hover:text-stone-100 p-0.5 rounded"
-            >
-              <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
-                remove
-              </span>
-            </button>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onCycleSpecimen(-1)}
+                aria-label="Previous specimen"
+                title="Previous specimen"
+                className="text-stone-400 hover:text-stone-100 hover:bg-white/10 p-0.5 rounded transition-colors"
+              >
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                  chevron_left
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onCycleSpecimen(1)}
+                aria-label="Next specimen"
+                title="Next specimen"
+                className="text-stone-400 hover:text-stone-100 hover:bg-white/10 p-0.5 rounded transition-colors"
+              >
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                  chevron_right
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleCollapsed(true)}
+                aria-label="Minimize specimen card"
+                className="text-stone-400 hover:text-stone-100 p-0.5 rounded"
+              >
+                <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                  remove
+                </span>
+              </button>
+            </div>
           </header>
 
           {/* Crop (Social Stomach) & Chitin Age Biometric Bars */}

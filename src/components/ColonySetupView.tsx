@@ -1,24 +1,35 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { SPECIES_LIST, SPECIES_MAP, SUBSTRATE_LIST, SUBSTRATE_MAP } from '../sim/config';
+import { encodeSeedCode } from '../sim/persistence';
 import { ColonyConfig, SpeciesId, SubstrateId } from '../sim/types';
 import { Terrarium3D } from './Terrarium3D';
 
 interface ColonySetupViewProps {
   config: ColonyConfig;
+  activeSeed: number;
   onChangeConfig: (next: ColonyConfig) => void;
   onLaunchYoung: () => void;
   onLaunchMature: () => void;
+  onApplySeedCode: (code: string) => boolean;
+  onImportJson: (payload: unknown) => { ok: true } | { ok: false; error: string };
   onReturnToSim: () => void;
 }
 
 export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
   config,
+  activeSeed,
   onChangeConfig,
   onLaunchYoung,
   onLaunchMature,
+  onApplySeedCode,
+  onImportJson,
   onReturnToSim,
 }) => {
+  const [seedInput, setSeedInput] = useState('');
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const currentSeedCode = encodeSeedCode(config, activeSeed);
   const selectedSpecies = SPECIES_MAP[config.speciesId];
   const selectedSubstrate = SUBSTRATE_MAP[config.substrateId];
 
@@ -42,6 +53,39 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
 
   const handleSubstrateSelect = (substrateId: SubstrateId) => {
     onChangeConfig({ ...config, substrateId });
+  };
+
+  const handleCopySeed = async () => {
+    try {
+      await navigator.clipboard.writeText(currentSeedCode);
+      setStatusMsg(`Copied seed ${currentSeedCode}`);
+    } catch {
+      setStatusMsg(`Seed code: ${currentSeedCode}`);
+    }
+  };
+
+  const handleSeedSubmit = () => {
+    if (!seedInput.trim()) return;
+    const ok = onApplySeedCode(seedInput);
+    if (!ok) {
+      setStatusMsg('Invalid seed code. Expected format FL2-LN-SL-1A2B3C4D.');
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed: unknown = JSON.parse(text);
+      const res = onImportJson(parsed);
+      if (!res.ok) {
+        setStatusMsg(res.error);
+      }
+    } catch {
+      setStatusMsg('Could not parse JSON snapshot file.');
+    }
   };
 
   return (
@@ -236,6 +280,59 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                   );
                 })}
               </div>
+            </div>
+
+            {/* Shareable Seed Code & JSON Snapshot Import */}
+            <div className="pt-2 border-t border-white/10 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] text-stone-400 uppercase tracking-wider">
+                  Shareable Seed &amp; Snapshot
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopySeed()}
+                  className="font-mono text-[11px] text-amber-300 hover:text-amber-200 underline underline-offset-2"
+                  title="Copy current seed code"
+                >
+                  {currentSeedCode}
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={seedInput}
+                  onChange={(e) => setSeedInput(e.target.value)}
+                  placeholder="Paste FL2-... seed code"
+                  aria-label="Shareable seed code"
+                  className="flex-1 min-w-0 rounded-md border border-white/15 bg-obsidian-950/80 px-2.5 py-1.5 font-mono text-[11px] text-stone-100 focus:border-amber-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleSeedSubmit}
+                  className="px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-label text-stone-200 transition-colors"
+                >
+                  Load Seed
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-label text-stone-200 transition-colors"
+                >
+                  Import JSON
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => void handleImportFile(e)}
+                  className="hidden"
+                />
+              </div>
+              {statusMsg && (
+                <p role="status" className="font-mono text-[11px] text-amber-300">
+                  {statusMsg}
+                </p>
+              )}
             </div>
 
             <footer className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">

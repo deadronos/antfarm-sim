@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { DigBrushSize, FoodKind, OverlayMode, ToolMode } from '../../sim/types';
+import { DigBrushSize, FoodKind, HeatingPadMode, OverlayMode, ToolMode } from '../../sim/types';
 import { TOOL_META } from './toolMeta';
 
 const FOOD_OPTIONS: Array<{ id: FoodKind; label: string; dot: string }> = [
@@ -16,12 +16,17 @@ interface LabToolbarProps {
   overlayMode: OverlayMode;
   showChamberLabels: boolean;
   redLightMode: boolean;
+  heatingPad: HeatingPadMode;
+  audioEnabled: boolean;
   onSelectTool: (tool: ToolMode) => void;
   onSelectDigBrush: (brush: DigBrushSize) => void;
   onSelectFoodKind: (kind: FoodKind) => void;
   onToggleOverlay: (overlay: OverlayMode) => void;
   onToggleChamberLabels: () => void;
   onToggleRedLight: () => void;
+  onTapGlass: () => void;
+  onCycleHeatingPad: () => void;
+  onToggleAudio: () => void;
   onGlobalMist: () => void;
 }
 
@@ -32,12 +37,17 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
   overlayMode,
   showChamberLabels,
   redLightMode,
+  heatingPad,
+  audioEnabled,
   onSelectTool,
   onSelectDigBrush,
   onSelectFoodKind,
   onToggleOverlay,
   onToggleChamberLabels,
   onToggleRedLight,
+  onTapGlass,
+  onCycleHeatingPad,
+  onToggleAudio,
   onGlobalMist,
 }) => {
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -196,6 +206,64 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
             <span className="font-label text-[10px] leading-none">Red Lab</span>
           </button>
         </div>
+
+        <span
+          role="separator"
+          aria-orientation="horizontal"
+          className="w-full h-px border-t border-white/15 my-0.5"
+        />
+
+        <div role="group" aria-label="Laboratory instruments" className="flex flex-col gap-1">
+          <button
+            type="button"
+            title="Tap Glass — Test soldier alarm response"
+            onClick={onTapGlass}
+            className="min-w-[54px] min-h-[42px] px-1.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-stone-300 hover:bg-rose-500/20 hover:text-rose-200 transition-colors"
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              vibration
+            </span>
+            <span className="font-label text-[10px] leading-none">Tap</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={heatingPad !== 'off'}
+            title={`Lab Heating Pad Thermostat: ${heatingPad === 'off' ? 'Off' : `Warming ${heatingPad} wall`}`}
+            onClick={onCycleHeatingPad}
+            className={`min-w-[54px] min-h-[42px] px-1.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              heatingPad !== 'off'
+                ? 'bg-orange-500/25 text-orange-200 border border-orange-400/50'
+                : 'text-stone-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              local_fire_department
+            </span>
+            <span className="font-label text-[10px] leading-none">
+              {heatingPad === 'off' ? 'Heat' : heatingPad === 'left' ? 'Heat L' : 'Heat R'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={audioEnabled}
+            title={audioEnabled ? 'Mute Lab Foley Audio' : 'Enable Procedural Lab Foley Audio'}
+            onClick={onToggleAudio}
+            className={`min-w-[54px] min-h-[42px] px-1.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              audioEnabled
+                ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45'
+                : 'text-stone-400 hover:bg-white/10 hover:text-stone-200'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              {audioEnabled ? 'volume_up' : 'volume_off'}
+            </span>
+            <span className="font-label text-[10px] leading-none">
+              {audioEnabled ? 'Sound' : 'Muted'}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* Contextual Sub-Options Flyout Pill for Dig / Feed / Mist */}
@@ -204,19 +272,21 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
           <span className="px-1.5 text-[10px] font-mono uppercase tracking-wider text-stone-400">
             Brush
           </span>
-          {(['tunnel', 'chamber'] as DigBrushSize[]).map((b) => (
+          {(['tunnel', 'chamber', 'fill'] as DigBrushSize[]).map((b) => (
             <button
               key={b}
               type="button"
               aria-pressed={digBrush === b}
               onClick={() => onSelectDigBrush(b)}
-              className={`px-2.5 py-1 rounded text-[11px] font-label text-left transition-colors ${
+              className={`px-2.5 py-1 rounded text-[11px] font-label text-left transition-colors whitespace-nowrap ${
                 digBrush === b
-                  ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+                  ? b === 'fill'
+                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                    : 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
                   : 'text-stone-300 hover:bg-white/10'
               }`}
             >
-              {b === 'tunnel' ? 'Fine Tunnel' : 'Vault Chamber'}
+              {b === 'tunnel' ? 'Fine Tunnel' : b === 'chamber' ? 'Vault Chamber' : 'Fill / Pack Soil'}
             </button>
           ))}
         </div>

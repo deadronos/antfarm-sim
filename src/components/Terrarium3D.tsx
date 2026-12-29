@@ -24,6 +24,7 @@ interface Terrarium3DProps {
   showChamberLabels: boolean;
   cameraPreset: CameraPreset;
   cameraPresetNonce: number;
+  tapGlassNonce?: number;
   previewMode?: boolean;
   onInteract?: () => void;
   onExitFollow?: () => void;
@@ -40,6 +41,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
   showChamberLabels,
   cameraPreset,
   cameraPresetNonce,
+  tapGlassNonce = 0,
   previewMode = false,
   onInteract,
   onExitFollow,
@@ -116,6 +118,12 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
   useEffect(() => {
     controllerRef.current?.applyCameraPreset(cameraPreset);
   }, [cameraPreset, cameraPresetNonce, previewMode, engine]);
+
+  useEffect(() => {
+    if (tapGlassNonce > 0) {
+      controllerRef.current?.triggerGlassTap();
+    }
+  }, [tapGlassNonce]);
 
   return (
     <div ref={containerRef} className="w-full h-full relative select-none overflow-hidden">

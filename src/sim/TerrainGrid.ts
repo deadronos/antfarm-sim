@@ -480,6 +480,39 @@ export class TerrainGrid {
     return removed;
   }
 
+  /** Fills and packs soil smoothly back into an excavated region below the surface */
+  public packSmoothOval(cx: number, cy: number, rx: number, ry: number): number {
+    let added = 0;
+    const minX = Math.max(3, Math.floor(cx - rx - 2));
+    const maxX = Math.min(GRID_W - 4, Math.ceil(cx + rx + 2));
+    const minY = Math.max(5, Math.floor(cy - ry - 2));
+    const maxY = Math.min(GRID_H - 5, Math.ceil(cy + ry + 2));
+
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        if (y < this.surfaceY[x] - 0.5) continue;
+        const idx = y * GRID_W + x;
+        const dx = (x - cx) / rx;
+        const dy = (y - cy) / ry;
+        const r = Math.sqrt(dx * dx + dy * dy);
+        if (r < 1.15) {
+          const prev = this.soil[idx];
+          const target = clamp(1.0 - (r - 0.78) / 0.37, 0, 1);
+          if (target > prev) {
+            if (prev < 0.5 && target >= 0.5) added++;
+            this.soil[idx] = target;
+          }
+        }
+      }
+    }
+    if (added > 0) {
+      this.excavatedCells = Math.max(0, this.excavatedCells - added);
+      this.soilDirty = true;
+      this.terrainVersion++;
+    }
+    return added;
+  }
+
   /** Deposit a tiny soil grain onto the surface anthill crater mound */
   public depositSoilOnMound(entranceX: number, rng: RngFn): void {
     const side = rng() < 0.5 ? -1 : 1;
