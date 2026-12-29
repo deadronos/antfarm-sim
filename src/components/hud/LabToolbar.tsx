@@ -97,14 +97,14 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
         className="bg-obsidian-900/90 backdrop-blur-md border border-white/15 rounded-xl p-1.5 flex flex-col gap-1 shadow-2xl"
       >
         <div role="group" aria-label="Interaction tools" className="flex flex-col gap-1">
-          {(['dig', 'feed', 'mist', 'inspect'] as ToolMode[]).map((tool) => {
+          {(['dig', 'feed', 'mist', 'inspect'] as ToolMode[]).map((tool, idx) => {
             const active = activeTool === tool;
             return (
               <button
                 key={tool}
                 type="button"
                 aria-pressed={active}
-                title={TOOL_META[tool].label}
+                title={`${TOOL_META[tool].label} (${idx + 1})`}
                 onClick={() => onSelectTool(tool)}
                 className={`min-w-[54px] min-h-[46px] px-1.5 py-1.5 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${
                   active
@@ -131,7 +131,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
           <button
             type="button"
             aria-pressed={overlayMode === 'pheromones'}
-            title="Pheromone Trails (Amber=Food, Cyan=Home, Crimson=Alarm)"
+            title="Pheromone Trails (P) — Amber=Food, Cyan=Home, Crimson=Alarm"
             onClick={() => onToggleOverlay('pheromones')}
             className={`min-w-[54px] min-h-[44px] px-1.5 py-1.5 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${
               overlayMode === 'pheromones'
@@ -148,7 +148,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
           <button
             type="button"
             aria-pressed={overlayMode === 'moisture'}
-            title="Subsurface Moisture Heatmap"
+            title="Subsurface Moisture Heatmap (M)"
             onClick={() => onToggleOverlay('moisture')}
             className={`min-w-[54px] min-h-[44px] px-1.5 py-1.5 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${
               overlayMode === 'moisture'
@@ -165,7 +165,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
           <button
             type="button"
             aria-pressed={showChamberLabels}
-            title="Toggle 3D Chamber Depth Labels"
+            title="Toggle 3D Chamber Depth Labels (L)"
             onClick={onToggleChamberLabels}
             className={`min-w-[54px] min-h-[44px] px-1.5 py-1.5 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${
               showChamberLabels
@@ -182,7 +182,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
           <button
             type="button"
             aria-pressed={redLightMode}
-            title="Red-Spectrum Entomology Observation Lamp"
+            title="Red-Spectrum Entomology Observation Lamp (R)"
             onClick={onToggleRedLight}
             className={`min-w-[54px] min-h-[44px] px-1.5 py-1.5 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${
               redLightMode

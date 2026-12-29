@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
 import {
@@ -9,6 +10,7 @@ import {
   FoodKind,
   OverlayMode,
   SimSpeed,
+  SubstrateId,
   ToolMode,
 } from '../sim/types';
 import { AntInstancedRenderer } from './antInstancedRenderer';
@@ -87,6 +89,9 @@ export class TerrariumSceneController {
   private readonly frontCutawayMat: THREE.MeshStandardMaterial;
   private readonly frontCutawayMesh: THREE.Mesh;
   private readonly sideCapGeo: THREE.PlaneGeometry;
+  private readonly sideSoilCanvas: HTMLCanvasElement;
+  private readonly sideSoilCtx: CanvasRenderingContext2D;
+  private readonly sideSoilTex: THREE.CanvasTexture;
   private readonly sideSoilMat: THREE.MeshStandardMaterial;
 
   // Overlay & interaction
@@ -105,15 +110,25 @@ export class TerrariumSceneController {
   private readonly selectRingGeo: THREE.RingGeometry;
   private readonly selectRingMat: THREE.MeshBasicMaterial;
   private readonly selectRing: THREE.Mesh;
-  private readonly broodGeo: THREE.CapsuleGeometry;
-  private readonly broodMat: THREE.MeshPhysicalMaterial;
-  private readonly broodInst: THREE.InstancedMesh;
+  private readonly eggGeo: THREE.SphereGeometry;
+  private readonly eggMat: THREE.MeshPhysicalMaterial;
+  private readonly eggInst: THREE.InstancedMesh;
+  private readonly larvaMat: THREE.MeshPhysicalMaterial;
+  private readonly larvaInst: THREE.InstancedMesh;
+  private readonly pupaMat: THREE.MeshStandardMaterial;
+  private readonly pupaInst: THREE.InstancedMesh;
   private readonly wasteGeo: THREE.CapsuleGeometry;
   private readonly wasteMat: THREE.MeshStandardMaterial;
   private readonly wasteInst: THREE.InstancedMesh;
-  private readonly foodGeo: THREE.SphereGeometry;
-  private readonly foodMat: THREE.MeshPhysicalMaterial;
-  private readonly foodInst: THREE.InstancedMesh;
+  private readonly honeydewGeo: THREE.SphereGeometry;
+  private readonly honeydewMat: THREE.MeshPhysicalMaterial;
+  private readonly honeydewInst: THREE.InstancedMesh;
+  private readonly seedMat: THREE.MeshStandardMaterial;
+  private readonly seedInst: THREE.InstancedMesh;
+  private readonly proteinMat: THREE.MeshPhysicalMaterial;
+  private readonly proteinInst: THREE.InstancedMesh;
+  private readonly leafMat: THREE.MeshStandardMaterial;
+  private readonly leafInst: THREE.InstancedMesh;
   private readonly partGeo: THREE.DodecahedronGeometry;
   private readonly partMat: THREE.MeshStandardMaterial;
   private readonly partInst: THREE.InstancedMesh;
@@ -125,10 +140,13 @@ export class TerrariumSceneController {
   private camGoalPos: THREE.Vector3 | null = null;
   private camGoalTarget: THREE.Vector3 | null = null;
 
-  // Interaction & rebuild state
+  // Interaction, multi-touch & rebuild state
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
+  private readonly activePointers = new Set<number>();
   private isCarving = false;
+  private reducedMotion = false;
+  private readonly reducedMotionQuery: MediaQueryList | null;
   private lastSubstrate = '';
   private lastTerrainVersion = -1;
   private lastSurfaceDirty = true;
@@ -202,6 +220,13 @@ export class TerrariumSceneController {
     roomEnv.dispose();
     pmremGenerator.dispose();
 
+    this.reducedMotionQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    this.reducedMotion = this.reducedMotionQuery?.matches ?? false;
+    this.reducedMotionQuery?.addEventListener('change', this.handleReducedMotionChange);
+
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.065;
@@ -211,7 +236,7 @@ export class TerrariumSceneController {
     this.controls.maxPolarAngle = Math.PI * 0.64;
     this.controls.minPolarAngle = Math.PI * 0.18;
     this.controls.enablePan = !previewMode;
-    this.controls.autoRotate = previewMode;
+    this.controls.autoRotate = previewMode && !this.reducedMotion;
     this.controls.autoRotateSpeed = 0.65;
     this.controls.addEventListener('start', this.onControlStart);
 
@@ -301,7 +326,10 @@ export class TerrariumSceneController {
 
     this.surfaceTerrainMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.92,
+      map: this.wallEarthTex,
+      bumpMap: this.wallEarthTex,
+      bumpScale: 0.065,
+      roughness: 0.94,
       metalness: 0.0,
     });
     this.surfaceTerrainMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.surfaceTerrainMat);
@@ -325,9 +353,19 @@ export class TerrariumSceneController {
     this.frontCutawayMesh.position.set(0, 0, WORLD_D * 0.456);
     terrariumGroup.add(this.frontCutawayMesh);
 
+    // Stratified geological side soil end-caps
+    this.sideSoilCanvas = document.createElement('canvas');
+    this.sideSoilCanvas.width = 96;
+    this.sideSoilCanvas.height = 256;
+    this.sideSoilCtx = this.sideSoilCanvas.getContext('2d')!;
+    this.sideSoilTex = new THREE.CanvasTexture(this.sideSoilCanvas);
+    this.sideSoilTex.colorSpace = THREE.SRGBColorSpace;
     this.sideSoilMat = new THREE.MeshStandardMaterial({
-      color: 0x8f643e,
+      map: this.sideSoilTex,
+      bumpMap: this.wallEarthTex,
+      bumpScale: 0.055,
       roughness: 0.95,
+      metalness: 0.0,
     });
     const soilBodyH = WORLD_H * (1 - 22 / GRID_H);
     this.sideCapGeo = new THREE.PlaneGeometry(WORLD_D * 0.91, soilBodyH);
@@ -400,16 +438,37 @@ export class TerrariumSceneController {
     this.selectRing.renderOrder = 22;
     terrariumGroup.add(this.selectRing);
 
-    // 5. Instanced brood
-    this.broodGeo = new THREE.CapsuleGeometry(0.068, 0.12, 6, 10);
-    this.broodGeo.rotateZ(Math.PI / 2);
-    this.broodMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
-      roughness: 0.36,
-      clearcoat: 0.45,
+    // 5. Instanced sculpted brood (pearlescent eggs, curled segmented larvae, matte silk cocoons)
+    this.eggGeo = new THREE.SphereGeometry(0.055, 10, 8);
+    this.eggGeo.scale(1.45, 0.88, 0.88);
+    this.eggMat = new THREE.MeshPhysicalMaterial({
+      color: 0xfefcf5,
+      roughness: 0.22,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.12,
     });
-    this.broodInst = new THREE.InstancedMesh(this.broodGeo, this.broodMat, MAX_BROOD);
-    terrariumGroup.add(this.broodInst);
+    this.eggInst = new THREE.InstancedMesh(this.eggGeo, this.eggMat, MAX_BROOD);
+    terrariumGroup.add(this.eggInst);
+
+    const larvaFallback = new THREE.CapsuleGeometry(0.055, 0.11, 5, 8);
+    larvaFallback.rotateZ(Math.PI / 2);
+    this.larvaMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf6ebd2,
+      roughness: 0.44,
+      clearcoat: 0.25,
+    });
+    this.larvaInst = new THREE.InstancedMesh(larvaFallback, this.larvaMat, MAX_BROOD);
+    terrariumGroup.add(this.larvaInst);
+
+    const pupaFallback = new THREE.CapsuleGeometry(0.068, 0.13, 5, 8);
+    pupaFallback.rotateZ(Math.PI / 2);
+    this.pupaMat = new THREE.MeshStandardMaterial({
+      color: 0xd9bb8e,
+      roughness: 0.88,
+      metalness: 0.0,
+    });
+    this.pupaInst = new THREE.InstancedMesh(pupaFallback, this.pupaMat, MAX_BROOD);
+    terrariumGroup.add(this.pupaInst);
 
     // 5b. Instanced organic waste / deceased ants for necrophoresis
     this.wasteGeo = new THREE.CapsuleGeometry(0.062, 0.13, 5, 8);
@@ -422,17 +481,51 @@ export class TerrariumSceneController {
     this.wasteInst = new THREE.InstancedMesh(this.wasteGeo, this.wasteMat, MAX_WASTE);
     terrariumGroup.add(this.wasteInst);
 
-    // 6. Instanced food drops
-    this.foodGeo = new THREE.SphereGeometry(0.24, 14, 12);
-    this.foodMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
-      roughness: 0.14,
-      metalness: 0.04,
+    // 6. Instanced sculpted food drops (glossy honeydew, ribbed seeds, protein morsels, serrated leaves)
+    this.honeydewGeo = new THREE.SphereGeometry(0.22, 14, 12);
+    this.honeydewMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf59e0b,
+      roughness: 0.08,
+      metalness: 0.02,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.08,
+      clearcoatRoughness: 0.05,
+      transparent: true,
+      opacity: 0.92,
     });
-    this.foodInst = new THREE.InstancedMesh(this.foodGeo, this.foodMat, MAX_FOOD);
-    terrariumGroup.add(this.foodInst);
+    this.honeydewInst = new THREE.InstancedMesh(this.honeydewGeo, this.honeydewMat, MAX_FOOD);
+    terrariumGroup.add(this.honeydewInst);
+
+    const seedFallback = new THREE.SphereGeometry(0.18, 10, 8);
+    seedFallback.scale(1.25, 0.65, 0.8);
+    this.seedMat = new THREE.MeshStandardMaterial({
+      color: 0xe6b655,
+      roughness: 0.62,
+      metalness: 0.02,
+    });
+    this.seedInst = new THREE.InstancedMesh(seedFallback, this.seedMat, MAX_FOOD);
+    terrariumGroup.add(this.seedInst);
+
+    const proteinFallback = new THREE.DodecahedronGeometry(0.18, 1);
+    this.proteinMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe58678,
+      roughness: 0.42,
+      clearcoat: 0.28,
+    });
+    this.proteinInst = new THREE.InstancedMesh(proteinFallback, this.proteinMat, MAX_FOOD);
+    terrariumGroup.add(this.proteinInst);
+
+    const leafFallback = new THREE.PlaneGeometry(0.55, 0.36);
+    leafFallback.rotateX(-Math.PI / 2);
+    this.leafMat = new THREE.MeshStandardMaterial({
+      color: 0x52c468,
+      roughness: 0.54,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    this.leafInst = new THREE.InstancedMesh(leafFallback, this.leafMat, MAX_FOOD);
+    terrariumGroup.add(this.leafInst);
+
+    this.loadSculptedEntityMeshes();
 
     // 7. Instanced particles
     this.partGeo = new THREE.DodecahedronGeometry(0.11, 0);
@@ -468,6 +561,7 @@ export class TerrariumSceneController {
     this.renderer.domElement.addEventListener('pointerleave', this.handlePointerLeave);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
 
     this.resizeObserver = new ResizeObserver(() => {
       const w = this.container.clientWidth;
@@ -514,11 +608,13 @@ export class TerrariumSceneController {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
+    this.reducedMotionQuery?.removeEventListener('change', this.handleReducedMotionChange);
     this.controls.removeEventListener('start', this.onControlStart);
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
     this.controls.dispose();
     this.antRenderer.dispose();
     this.soilPainter.dispose();
@@ -533,6 +629,7 @@ export class TerrariumSceneController {
     this.backWallMesh.geometry.dispose();
     this.backWallMat.dispose();
     this.sideCapGeo.dispose();
+    this.sideSoilTex.dispose();
     this.sideSoilMat.dispose();
     this.overlayMesh.geometry.dispose();
     this.overlayMat.dispose();
@@ -543,15 +640,30 @@ export class TerrariumSceneController {
     this.reticleMat.dispose();
     this.selectRingGeo.dispose();
     this.selectRingMat.dispose();
-    this.broodInst.dispose();
-    this.broodGeo.dispose();
-    this.broodMat.dispose();
+    this.eggInst.dispose();
+    this.eggGeo.dispose();
+    this.eggMat.dispose();
+    this.larvaInst.geometry.dispose();
+    this.larvaInst.dispose();
+    this.larvaMat.dispose();
+    this.pupaInst.geometry.dispose();
+    this.pupaInst.dispose();
+    this.pupaMat.dispose();
     this.wasteInst.dispose();
     this.wasteGeo.dispose();
     this.wasteMat.dispose();
-    this.foodInst.dispose();
-    this.foodGeo.dispose();
-    this.foodMat.dispose();
+    this.honeydewInst.dispose();
+    this.honeydewGeo.dispose();
+    this.honeydewMat.dispose();
+    this.seedInst.geometry.dispose();
+    this.seedInst.dispose();
+    this.seedMat.dispose();
+    this.proteinInst.geometry.dispose();
+    this.proteinInst.dispose();
+    this.proteinMat.dispose();
+    this.leafInst.geometry.dispose();
+    this.leafInst.dispose();
+    this.leafMat.dispose();
     this.partInst.dispose();
     this.partGeo.dispose();
     this.partMat.dispose();
@@ -564,6 +676,114 @@ export class TerrariumSceneController {
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }
+  }
+
+  private readonly handleReducedMotionChange = (e: MediaQueryListEvent): void => {
+    this.reducedMotion = e.matches;
+    this.controls.autoRotate = this.state.previewMode && !this.reducedMotion;
+  };
+
+  private loadSculptedEntityMeshes(): void {
+    const loader = new GLTFLoader();
+    const base = import.meta.env.BASE_URL || './';
+    const targets: Array<{
+      file: string;
+      inst: THREE.InstancedMesh;
+      mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+    }> = [
+      { file: 'brood_larva.glb', inst: this.larvaInst, mat: this.larvaMat },
+      { file: 'brood_pupa.glb', inst: this.pupaInst, mat: this.pupaMat },
+      { file: 'food_seed.glb', inst: this.seedInst, mat: this.seedMat },
+      { file: 'food_protein.glb', inst: this.proteinInst, mat: this.proteinMat },
+      { file: 'food_leaf.glb', inst: this.leafInst, mat: this.leafMat },
+    ];
+
+    for (const { file, inst, mat } of targets) {
+      loader.load(
+        `${base}models/${file}`,
+        (gltf) => {
+          let loadedGeo: THREE.BufferGeometry | null = null;
+          gltf.scene.traverse((obj) => {
+            const mesh = obj as THREE.Mesh;
+            if (!mesh.isMesh) return;
+            if (!loadedGeo && mesh.geometry) {
+              loadedGeo = mesh.geometry;
+            } else if (mesh.geometry) {
+              mesh.geometry.dispose();
+            }
+            if (Array.isArray(mesh.material)) {
+              for (const m of mesh.material) m.dispose();
+            } else if (mesh.material) {
+              mesh.material.dispose();
+            }
+          });
+          if (!loadedGeo) return;
+          if (this.disposed) {
+            (loadedGeo as THREE.BufferGeometry).dispose();
+            return;
+          }
+          const prevGeo = inst.geometry;
+          inst.geometry = loadedGeo;
+          prevGeo.dispose();
+          mat.color.setHex(0xffffff);
+          mat.vertexColors = true;
+          mat.needsUpdate = true;
+        },
+        undefined,
+        () => {
+          // Keep clean procedural fallback mesh if GLB unavailable
+        }
+      );
+    }
+  }
+
+  private paintSideStrataTexture(substrateId: SubstrateId): void {
+    const sub = SUBSTRATE_MAP[substrateId];
+    const w = this.sideSoilCanvas.width;
+    const h = this.sideSoilCanvas.height;
+    const img = this.sideSoilCtx.createImageData(w, h);
+    const data = img.data;
+    const strata = sub.strataColors.map((hex) => [
+      (hex >> 16) & 255,
+      (hex >> 8) & 255,
+      hex & 255,
+    ]);
+
+    for (let y = 0; y < h; y++) {
+      const ny = y / (h - 1);
+      for (let x = 0; x < w; x++) {
+        const wave = Math.sin(x * 0.12 + ny * 4.2) * 0.024 + Math.cos(x * 0.25) * 0.012;
+        const depth = Math.max(0, Math.min(1, ny + wave));
+        const sPos = depth * (strata.length - 1);
+        const sIdx = Math.min(strata.length - 2, Math.floor(sPos));
+        const t = sPos - sIdx;
+        const cA = strata[sIdx];
+        const cB = strata[sIdx + 1];
+
+        const idx = y * w + x;
+        const n1 = Math.sin(idx * 12.9898 + 0.7) * 43758.5453;
+        const n2 = Math.sin(idx * 78.233 + 2.3) * 24634.6345;
+        const f1 = n1 - Math.floor(n1);
+        const f2 = n2 - Math.floor(n2);
+        const grain = (f1 - 0.5) * 24 + (f2 > 0.96 ? 22 : f2 < 0.04 ? -20 : 0);
+
+        // Dark humus topsoil rim at top edge of side soil cap
+        const humus = y < 10 ? 0.68 + (y / 10) * 0.32 : 1.0;
+
+        const r = (cA[0] + (cB[0] - cA[0]) * t) * humus + grain;
+        const g = (cA[1] + (cB[1] - cA[1]) * t) * humus + grain;
+        const b = (cA[2] + (cB[2] - cA[2]) * t) * humus + grain;
+
+        const off = idx * 4;
+        data[off] = Math.max(0, Math.min(255, Math.round(r)));
+        data[off + 1] = Math.max(0, Math.min(255, Math.round(g)));
+        data[off + 2] = Math.max(0, Math.min(255, Math.round(b)));
+        data[off + 3] = 255;
+      }
+    }
+
+    this.sideSoilCtx.putImageData(img, 0, 0);
+    this.sideSoilTex.needsUpdate = true;
   }
 
   private createGranularWallTexture(): THREE.CanvasTexture {
@@ -619,6 +839,18 @@ export class TerrariumSceneController {
 
   private readonly handlePointerDown = (e: PointerEvent): void => {
     if (this.state.previewMode) return;
+
+    if (e.pointerType === 'touch') {
+      this.activePointers.add(e.pointerId);
+      // Two-finger touch immediately cancels single-finger carving and hands control to OrbitControls
+      if (this.activePointers.size >= 2) {
+        this.isCarving = false;
+        this.controls.enabled = true;
+        this.reticleMesh.visible = false;
+        return;
+      }
+    }
+
     if (e.button !== 0 || e.shiftKey) return;
 
     const hit = this.getHitPoint(e.clientX, e.clientY);
@@ -682,8 +914,11 @@ export class TerrariumSceneController {
     }
   };
 
-  private readonly handlePointerUp = (): void => {
-    if (this.isCarving) {
+  private readonly handlePointerUp = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') {
+      this.activePointers.delete(e.pointerId);
+    }
+    if (this.isCarving || this.activePointers.size === 0) {
       this.isCarving = false;
       this.controls.enabled = true;
     }
@@ -695,8 +930,10 @@ export class TerrariumSceneController {
 
   private rebuildSoilVisuals(eng: AntColonyEngine): void {
     const sub = SUBSTRATE_MAP[eng.substrateId];
-    this.lastSubstrate = eng.substrateId;
-    this.sideSoilMat.color.setHex(sub.strataColors[2]);
+    if (this.lastSubstrate !== eng.substrateId) {
+      this.lastSubstrate = eng.substrateId;
+      this.paintSideStrataTexture(eng.substrateId);
+    }
     this.enclosure.mossMat.color.setHex(sub.mossColor);
 
     this.soilPainter.paint(eng);
@@ -813,8 +1050,9 @@ export class TerrariumSceneController {
       this.soilRebuildImmediate = false;
     }
 
-    // 3. Circadian daylight + Red-Spectrum Entomology Darkroom Lamp
+    // 3. Circadian daylight + Red-Spectrum Entomology Darkroom Lamp + Glass Condensation
     this.updateLighting(eng, isRed, realDt);
+    this.enclosure.updateCondensation(eng.moisturePct, this.redBlend, realDt);
 
     // 4. Living 3D Fungus Garden for Atta cephalotes
     const spec = SPECIES_MAP[eng.speciesId];
@@ -840,7 +1078,7 @@ export class TerrariumSceneController {
     if (selectedPos && !isPrev) {
       this.selectRing.visible = true;
       this.selectRing.position.set(selectedPos.x, selectedPos.y, selectedPos.z + 0.14);
-      const pulse = 1 + Math.sin(now * 0.007) * 0.09;
+      const pulse = this.reducedMotion ? 1.0 : 1 + Math.sin(now * 0.007) * 0.09;
       this.selectRing.scale.setScalar(pulse * selectedScale);
     } else {
       this.selectRing.visible = false;
@@ -850,16 +1088,23 @@ export class TerrariumSceneController {
     if (!isPrev) {
       if (preset === 'follow' && selectedPos) {
         this.desiredPosTmp.set(selectedPos.x + 0.35, selectedPos.y + 0.3, selectedPos.z + 3.4);
-        const lerpAlpha = Math.min(1, realDt * 4.5);
+        const lerpAlpha = this.reducedMotion ? 1 : Math.min(1, realDt * 4.5);
         this.controls.target.lerp(selectedPos, lerpAlpha);
         this.camera.position.lerp(this.desiredPosTmp, lerpAlpha);
       } else if (this.camGoalPos && this.camGoalTarget) {
-        const lerpAlpha = Math.min(1, realDt * 5.2);
-        this.camera.position.lerp(this.camGoalPos, lerpAlpha);
-        this.controls.target.lerp(this.camGoalTarget, lerpAlpha);
-        if (this.camera.position.distanceTo(this.camGoalPos) < 0.05) {
+        if (this.reducedMotion) {
+          this.camera.position.copy(this.camGoalPos);
+          this.controls.target.copy(this.camGoalTarget);
           this.camGoalPos = null;
           this.camGoalTarget = null;
+        } else {
+          const lerpAlpha = Math.min(1, realDt * 5.2);
+          this.camera.position.lerp(this.camGoalPos, lerpAlpha);
+          this.controls.target.lerp(this.camGoalTarget, lerpAlpha);
+          if (this.camera.position.distanceTo(this.camGoalPos) < 0.05) {
+            this.camGoalPos = null;
+            this.camGoalTarget = null;
+          }
         }
       }
     }
@@ -867,9 +1112,11 @@ export class TerrariumSceneController {
     // 8-10. Update instanced brood, food, and particles
     this.updateInstancedEntities(eng);
 
-    // Gentle ambient dust mote float
-    this.dustMotes.rotation.y = now * 0.00004;
-    this.dustMotes.position.y = Math.sin(now * 0.0004) * 0.12;
+    // Gentle ambient dust mote float (paused under prefers-reduced-motion)
+    if (!this.reducedMotion) {
+      this.dustMotes.rotation.y = now * 0.00004;
+      this.dustMotes.position.y = Math.sin(now * 0.0004) * 0.12;
+    }
 
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
@@ -932,27 +1179,36 @@ export class TerrariumSceneController {
     const colorTmp = this.colorTmp;
     const posTmp = this.posTmp;
 
-    // Brood
-    let bIdx = 0;
-    for (let i = 0; i < eng.brood.length && bIdx < MAX_BROOD; i++) {
+    // Brood (split into pearlescent eggs, curled segmented larvae, matte silk cocoons)
+    let eggIdx = 0;
+    let larvaIdx = 0;
+    let pupaIdx = 0;
+    for (let i = 0; i < eng.brood.length; i++) {
       const b = eng.brood[i];
       if (b.carriedByAntId !== null) continue;
       gridToWorldOut(b.x, b.y, b.z, posTmp);
       dummy.position.copy(posTmp);
       dummy.rotation.set(0.2, (b.id % 7) * 0.35, (b.id % 5) * 0.4);
-      const s = b.stage === 'egg' ? 0.52 : b.stage === 'larva' ? 0.88 : 1.12;
-      dummy.scale.setScalar(s);
-      dummy.updateMatrix();
-      this.broodInst.setMatrixAt(bIdx, dummy.matrix);
-      colorTmp.setHex(
-        b.stage === 'egg' ? 0xfefcf5 : b.stage === 'larva' ? 0xf3e8ce : 0xd5b586
-      );
-      this.broodInst.setColorAt(bIdx, colorTmp);
-      bIdx++;
+      if (b.stage === 'egg' && eggIdx < MAX_BROOD) {
+        dummy.scale.setScalar(0.82);
+        dummy.updateMatrix();
+        this.eggInst.setMatrixAt(eggIdx++, dummy.matrix);
+      } else if (b.stage === 'larva' && larvaIdx < MAX_BROOD) {
+        dummy.scale.setScalar(0.95 + b.progress * 0.25);
+        dummy.updateMatrix();
+        this.larvaInst.setMatrixAt(larvaIdx++, dummy.matrix);
+      } else if (b.stage === 'pupa' && pupaIdx < MAX_BROOD) {
+        dummy.scale.setScalar(1.05);
+        dummy.updateMatrix();
+        this.pupaInst.setMatrixAt(pupaIdx++, dummy.matrix);
+      }
     }
-    this.broodInst.count = bIdx;
-    this.broodInst.instanceMatrix.needsUpdate = true;
-    if (this.broodInst.instanceColor) this.broodInst.instanceColor.needsUpdate = true;
+    this.eggInst.count = eggIdx;
+    this.eggInst.instanceMatrix.needsUpdate = true;
+    this.larvaInst.count = larvaIdx;
+    this.larvaInst.instanceMatrix.needsUpdate = true;
+    this.pupaInst.count = pupaIdx;
+    this.pupaInst.instanceMatrix.needsUpdate = true;
 
     // Waste / deceased ants (necrophoresis)
     let wIdx = 0;
@@ -974,37 +1230,47 @@ export class TerrariumSceneController {
     this.wasteInst.instanceMatrix.needsUpdate = true;
     if (this.wasteInst.instanceColor) this.wasteInst.instanceColor.needsUpdate = true;
 
-    // Food drops
+    // Sculpted Food Drops (split by kind for dedicated GLB meshes & PBR materials)
+    let hIdx = 0;
+    let sIdx = 0;
+    let prIdx = 0;
+    let lIdx = 0;
     const fCount = Math.min(eng.foodDrops.length, MAX_FOOD);
-    this.foodInst.count = fCount;
     for (let i = 0; i < fCount; i++) {
       const f = eng.foodDrops[i];
       gridToWorldOut(f.x, f.y, f.z, posTmp);
-      const ratio = Math.max(0.38, f.amount / f.maxAmount);
+      const ratio = Math.max(0.42, f.amount / f.maxAmount);
       dummy.position.set(posTmp.x, posTmp.y + 0.05, posTmp.z);
-      if (f.kind === 'leaf') {
-        dummy.rotation.set(0.35, i * 1.1, 0.2);
-        dummy.scale.set(ratio * 1.45, ratio * 0.25, ratio * 1.05);
-        colorTmp.setHex(0x4ade80);
-      } else if (f.kind === 'honeydew') {
+      if (f.kind === 'honeydew' && hIdx < MAX_FOOD) {
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(ratio * 1.05, ratio * 0.68, ratio * 1.05);
-        colorTmp.setHex(0xf59e0b);
-      } else if (f.kind === 'seed') {
-        dummy.rotation.set(0.2, i * 0.8, 0.4);
-        dummy.scale.set(ratio * 0.95, ratio * 0.55, ratio * 0.65);
-        colorTmp.setHex(0xd9a036);
-      } else {
-        dummy.rotation.set(0.1, i * 0.5, 0);
-        dummy.scale.set(ratio * 1.1, ratio * 0.7, ratio * 0.85);
-        colorTmp.setHex(0xd97362);
+        dummy.updateMatrix();
+        this.honeydewInst.setMatrixAt(hIdx++, dummy.matrix);
+      } else if (f.kind === 'seed' && sIdx < MAX_FOOD) {
+        dummy.rotation.set(0.18, i * 0.85, 0.32);
+        dummy.scale.setScalar(ratio * 1.1);
+        dummy.updateMatrix();
+        this.seedInst.setMatrixAt(sIdx++, dummy.matrix);
+      } else if (f.kind === 'protein' && prIdx < MAX_FOOD) {
+        dummy.rotation.set(0.12, i * 0.65, 0.08);
+        dummy.scale.setScalar(ratio * 1.08);
+        dummy.updateMatrix();
+        this.proteinInst.setMatrixAt(prIdx++, dummy.matrix);
+      } else if (f.kind === 'leaf' && lIdx < MAX_FOOD) {
+        dummy.rotation.set(0.24, i * 1.15, 0.16);
+        dummy.scale.setScalar(ratio * 1.18);
+        dummy.updateMatrix();
+        this.leafInst.setMatrixAt(lIdx++, dummy.matrix);
       }
-      dummy.updateMatrix();
-      this.foodInst.setMatrixAt(i, dummy.matrix);
-      this.foodInst.setColorAt(i, colorTmp);
     }
-    this.foodInst.instanceMatrix.needsUpdate = true;
-    if (this.foodInst.instanceColor) this.foodInst.instanceColor.needsUpdate = true;
+    this.honeydewInst.count = hIdx;
+    this.honeydewInst.instanceMatrix.needsUpdate = true;
+    this.seedInst.count = sIdx;
+    this.seedInst.instanceMatrix.needsUpdate = true;
+    this.proteinInst.count = prIdx;
+    this.proteinInst.instanceMatrix.needsUpdate = true;
+    this.leafInst.count = lIdx;
+    this.leafInst.instanceMatrix.needsUpdate = true;
 
     // Particles
     const pCount = Math.min(eng.particles.length, MAX_PARTICLES);

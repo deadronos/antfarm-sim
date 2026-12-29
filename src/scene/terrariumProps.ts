@@ -10,6 +10,7 @@ export interface TerrariumEnclosure {
   fungusGroup: THREE.Group;
   glassMat: THREE.MeshPhysicalMaterial;
   updateSurfaceProps: (engine: AntColonyEngine) => void;
+  updateCondensation: (moisturePct: number, redBlend: number, dt: number) => void;
   dispose: () => void;
 }
 
@@ -167,7 +168,7 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
   probeTip.position.set(WORLD_W / 2 - 0.45, WORLD_H / 2 - 1.8, -WORLD_D * 0.25);
   group.add(probeTip);
 
-  // --- 2. PHYSICAL GLASS ENCLOSURE & EMERALD SODA-LIME GLASS EDGE STRIPS ---
+  // --- 2. PHYSICAL GLASS ENCLOSURE, FRESNEL RIM & HIGH-HUMIDITY CONDENSATION ---
   const glassMat = track(
     new THREE.MeshPhysicalMaterial({
       color: 0xeef9f6,
@@ -175,6 +176,7 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
       opacity: 0.085,
       roughness: 0.05,
       metalness: 0.02,
+      ior: 1.52,
       reflectivity: 0.95,
       clearcoat: 1.0,
       clearcoatRoughness: 0.04,
@@ -182,24 +184,162 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     })
   );
 
+  // Subtle grazing-angle Fresnel rim highlight shader for realistic glass edge sheen
+  const fresnelNormalCol = new THREE.Color(0xcffafe);
+  const fresnelRedCol = new THREE.Color(0xff5247);
+  const glassFresnelMat = track(
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uColor: { value: fresnelNormalCol.clone() },
+        uIntensity: { value: 0.24 },
+      },
+      vertexShader: `
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewPos = -mvPos.xyz;
+          vNormalView = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uIntensity;
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        varying vec2 vUv;
+        void main() {
+          vec3 N = normalize(vNormalView);
+          vec3 V = normalize(vViewPos);
+          float ndotv = abs(dot(N, V));
+          float fresnel = pow(1.0 - ndotv, 2.8);
+          float edgeX = smoothstep(0.36, 0.5, abs(vUv.x - 0.5));
+          float edgeY = smoothstep(0.38, 0.5, abs(vUv.y - 0.5));
+          float border = max(edgeX, edgeY) * 0.45;
+          float alpha = clamp((fresnel * 0.85 + border * (0.25 + fresnel * 0.75)) * uIntensity, 0.0, 0.38);
+          gl_FragColor = vec4(uColor, alpha);
+        }
+      `,
+    })
+  );
+
   // Front and back panes
   const fbGlassGeo = track(new THREE.PlaneGeometry(WORLD_W, WORLD_H));
   const frontGlass = new THREE.Mesh(fbGlassGeo, glassMat);
   frontGlass.position.set(0, 0, WORLD_D / 2 + 0.01);
+  const frontFresnel = new THREE.Mesh(fbGlassGeo, glassFresnelMat);
+  frontFresnel.position.set(0, 0, WORLD_D / 2 + 0.014);
   const backGlass = new THREE.Mesh(fbGlassGeo, glassMat);
   backGlass.position.set(0, 0, -WORLD_D / 2 - 0.01);
   backGlass.rotation.y = Math.PI;
-  group.add(frontGlass, backGlass);
+  group.add(frontGlass, frontFresnel, backGlass);
 
   // Side panes
   const lrGlassGeo = track(new THREE.PlaneGeometry(WORLD_D, WORLD_H));
   const leftGlass = new THREE.Mesh(lrGlassGeo, glassMat);
   leftGlass.position.set(-WORLD_W / 2 - 0.01, 0, 0);
   leftGlass.rotation.y = -Math.PI / 2;
+  const leftFresnel = new THREE.Mesh(lrGlassGeo, glassFresnelMat);
+  leftFresnel.position.set(-WORLD_W / 2 - 0.014, 0, 0);
+  leftFresnel.rotation.y = -Math.PI / 2;
   const rightGlass = new THREE.Mesh(lrGlassGeo, glassMat);
   rightGlass.position.set(WORLD_W / 2 + 0.01, 0, 0);
   rightGlass.rotation.y = Math.PI / 2;
-  group.add(leftGlass, rightGlass);
+  const rightFresnel = new THREE.Mesh(lrGlassGeo, glassFresnelMat);
+  rightFresnel.position.set(WORLD_W / 2 + 0.014, 0, 0);
+  rightFresnel.rotation.y = Math.PI / 2;
+  group.add(leftGlass, leftFresnel, rightGlass, rightFresnel);
+
+  // Fine upper-corner condensation mist texture (visible when humidity > 85% RH)
+  const condCanvas = document.createElement('canvas');
+  condCanvas.width = 512;
+  condCanvas.height = 320;
+  const cCtx = condCanvas.getContext('2d')!;
+  cCtx.clearRect(0, 0, 512, 320);
+
+  // Soft misty bloom in upper-left and upper-right corners
+  const drawMistCorner = (cx: number, cy: number, rx: number, ry: number) => {
+    cCtx.save();
+    cCtx.translate(cx, cy);
+    cCtx.scale(1, ry / rx);
+    const grad = cCtx.createRadialGradient(0, 0, 0, 0, 0, rx);
+    grad.addColorStop(0, 'rgba(225, 245, 250, 0.58)');
+    grad.addColorStop(0.45, 'rgba(215, 240, 248, 0.28)');
+    grad.addColorStop(1, 'rgba(215, 240, 248, 0.0)');
+    cCtx.fillStyle = grad;
+    cCtx.beginPath();
+    cCtx.arc(0, 0, rx, 0, Math.PI * 2);
+    cCtx.fill();
+    cCtx.restore();
+  };
+  drawMistCorner(26, 20, 175, 118);
+  drawMistCorner(486, 20, 175, 118);
+
+  // Subtle top condensation strip
+  const topMistGrad = cCtx.createLinearGradient(0, 0, 0, 54);
+  topMistGrad.addColorStop(0, 'rgba(220, 242, 248, 0.34)');
+  topMistGrad.addColorStop(1, 'rgba(220, 242, 248, 0.0)');
+  cCtx.fillStyle = topMistGrad;
+  cCtx.fillRect(0, 0, 512, 54);
+
+  // Fine micro-droplet beads clustered in the upper corners
+  for (let i = 0; i < 420; i++) {
+    const h1 = Math.sin(i * 12.9898 + 1.7) * 43758.5453;
+    const h2 = Math.sin(i * 78.233 + 5.3) * 24634.6345;
+    const h3 = Math.sin(i * 45.164 + 9.1) * 19283.1234;
+    const r1 = h1 - Math.floor(h1);
+    const r2 = h2 - Math.floor(h2);
+    const r3 = h3 - Math.floor(h3);
+
+    const onRight = i % 2 === 1;
+    const px = onRight ? 512 - Math.pow(r1, 1.55) * 175 : Math.pow(r1, 1.55) * 175;
+    const py = Math.pow(r2, 1.5) * 115;
+    const cornerDist = Math.hypot((onRight ? 512 - px : px) / 175, py / 115);
+    if (cornerDist > 1.0) continue;
+
+    const rad = 0.7 + r3 * 2.1 * (1 - cornerDist * 0.65);
+    const alpha = (0.28 + r3 * 0.45) * (1 - cornerDist * 0.75);
+    cCtx.fillStyle = `rgba(235, 249, 255, ${alpha.toFixed(3)})`;
+    cCtx.beginPath();
+    cCtx.arc(px, py, rad, 0, Math.PI * 2);
+    cCtx.fill();
+  }
+
+  const condTex = track(new THREE.CanvasTexture(condCanvas));
+  condTex.colorSpace = THREE.SRGBColorSpace;
+  const condNormalCol = new THREE.Color(0xe6f7fc);
+  const condRedCol = new THREE.Color(0xff7a70);
+  const condensationMat = track(
+    new THREE.MeshBasicMaterial({
+      map: condTex,
+      color: condNormalCol.clone(),
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    })
+  );
+  const condensationMesh = new THREE.Mesh(fbGlassGeo, condensationMat);
+  condensationMesh.position.set(0, 0, WORLD_D / 2 + 0.004);
+  condensationMesh.visible = false;
+  group.add(condensationMesh);
+
+  let condensationOpacity = 0;
+  const updateCondensation = (moisturePct: number, redBlend: number, dt: number) => {
+    const target = moisturePct > 85 ? Math.min(0.58, ((moisturePct - 85) / 15) * 0.58) : 0;
+    condensationOpacity += (target - condensationOpacity) * Math.min(1, dt * 3.5);
+    condensationMesh.visible = condensationOpacity > 0.004;
+    if (condensationMesh.visible) {
+      condensationMat.opacity = condensationOpacity;
+      condensationMat.color.copy(condNormalCol).lerp(condRedCol, redBlend);
+    }
+    glassFresnelMat.uniforms.uColor.value.copy(fresnelNormalCol).lerp(fresnelRedCol, redBlend);
+  };
 
   // Authentic faint emerald-teal soda-lime glass thickness edge strips
   const glassEdgeMat = track(
@@ -460,6 +600,7 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     fungusGroup,
     glassMat,
     updateSurfaceProps,
+    updateCondensation,
     dispose: () => {
       disposed = true;
       for (const d of disposables) d.dispose();

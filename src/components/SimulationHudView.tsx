@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { SPECIES_MAP } from '../sim/config';
 import {
@@ -49,6 +49,81 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
   const [cameraPresetNonce, setCameraPresetNonce] = useState(0);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const lastActiveSpeedRef = useRef<SimSpeed>(speed > 0 ? speed : 1);
+
+  useEffect(() => {
+    if (speed > 0) {
+      lastActiveSpeedRef.current = speed;
+    }
+  }, [speed]);
+
+  // Desktop keyboard shortcuts (Space, 1-4, P, M, R, L), ignoring text inputs
+  useEffect(() => {
+    const isTypingTarget = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
+
+      if (e.code === 'Space') {
+        // Avoid hijacking Space when a focused button is being activated via keyboard
+        if (e.target instanceof HTMLButtonElement) return;
+        e.preventDefault();
+        if (speed === 0) {
+          const next = lastActiveSpeedRef.current || 1;
+          onChangeSpeed(next);
+          setAnnouncement(`Simulation resumed at ${next}x.`);
+        } else {
+          onChangeSpeed(0);
+          setAnnouncement('Simulation paused.');
+        }
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (key === '1') {
+        setActiveTool('dig');
+        setAnnouncement('Sculpt tool selected.');
+      } else if (key === '2') {
+        setActiveTool('feed');
+        setAnnouncement('Feed tool selected.');
+      } else if (key === '3') {
+        setActiveTool('mist');
+        setAnnouncement('Mist tool selected.');
+      } else if (key === '4') {
+        setActiveTool('inspect');
+        setAnnouncement('Inspect tool selected.');
+      } else if (key === 'p') {
+        setOverlayMode((prev) => {
+          const next = prev === 'pheromones' ? 'none' : 'pheromones';
+          setAnnouncement(next === 'pheromones' ? 'Pheromone trails enabled.' : 'Pheromone trails hidden.');
+          return next;
+        });
+      } else if (key === 'm') {
+        setOverlayMode((prev) => {
+          const next = prev === 'moisture' ? 'none' : 'moisture';
+          setAnnouncement(next === 'moisture' ? 'Moisture heatmap enabled.' : 'Moisture heatmap hidden.');
+          return next;
+        });
+      } else if (key === 'r') {
+        setRedLightMode((prev) => {
+          setAnnouncement(!prev ? 'Red lab observation lamp enabled.' : 'Daylight lamp restored.');
+          return !prev;
+        });
+      } else if (key === 'l') {
+        setShowChamberLabels((prev) => {
+          setAnnouncement(!prev ? 'Chamber depth pins shown.' : 'Chamber depth pins hidden.');
+          return !prev;
+        });
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [speed, onChangeSpeed]);
 
   // Sync preferred food when switching species
   if (prevSpeciesId !== snapshot.speciesId) {

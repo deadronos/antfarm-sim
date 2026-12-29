@@ -201,7 +201,7 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
               Directive
             </span>
             <div
-              role="tablist"
+              role="radiogroup"
               aria-label="Colony priority focus"
               className="inline-flex items-center p-1 rounded-lg bg-obsidian-900 border border-white/10 gap-1"
             >
@@ -210,9 +210,9 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
                 return (
                   <button
                     key={mode}
-                    role="tab"
+                    role="radio"
                     type="button"
-                    aria-selected={active}
+                    aria-checked={active}
                     onClick={() => handleSetFocus(mode)}
                     className={`px-3 py-1 rounded text-[12px] font-label transition-colors ${
                       active
