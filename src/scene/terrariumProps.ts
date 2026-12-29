@@ -24,9 +24,24 @@ export interface TerrariumEnclosure {
 export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclosure {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
+  let disposed = false;
   const track = <T extends { dispose: () => void }>(item: T): T => {
     disposables.push(item);
     return item;
+  };
+  const disposeGltfScene = (root: THREE.Object3D, keepGeo?: THREE.BufferGeometry | null) => {
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (mesh.geometry && mesh.geometry !== keepGeo) {
+        mesh.geometry.dispose();
+      }
+      if (Array.isArray(mesh.material)) {
+        for (const m of mesh.material) m.dispose();
+      } else if (mesh.material) {
+        mesh.material.dispose();
+      }
+    });
   };
 
   // --- 1. WALNUT LABORATORY PLINTH BASE ---
@@ -272,11 +287,17 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
   loader.load(
     `${base}models/fern_frond.glb`,
     (gltf) => {
+      if (disposed) {
+        disposeGltfScene(gltf.scene);
+        return;
+      }
       let frondGeo: THREE.BufferGeometry | null = null;
       gltf.scene.traverse((o) => {
         if (!frondGeo && (o as THREE.Mesh).isMesh) frondGeo = (o as THREE.Mesh).geometry;
       });
+      disposeGltfScene(gltf.scene, frondGeo);
       if (!frondGeo) return;
+      track(frondGeo);
       const fernMat = track(
         new THREE.MeshStandardMaterial({
           vertexColors: true,
@@ -313,11 +334,17 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
   loader.load(
     `${base}models/driftwood.glb`,
     (gltf) => {
+      if (disposed) {
+        disposeGltfScene(gltf.scene);
+        return;
+      }
       let woodGeo: THREE.BufferGeometry | null = null;
       gltf.scene.traverse((o) => {
         if (!woodGeo && (o as THREE.Mesh).isMesh) woodGeo = (o as THREE.Mesh).geometry;
       });
+      disposeGltfScene(gltf.scene, woodGeo);
       if (!woodGeo) return;
+      track(woodGeo);
       const branchMat = track(
         new THREE.MeshStandardMaterial({
           vertexColors: true,
@@ -344,11 +371,17 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
   loader.load(
     `${base}models/quartz_rock.glb`,
     (gltf) => {
+      if (disposed) {
+        disposeGltfScene(gltf.scene);
+        return;
+      }
       let rockGeo: THREE.BufferGeometry | null = null;
       gltf.scene.traverse((o) => {
         if (!rockGeo && (o as THREE.Mesh).isMesh) rockGeo = (o as THREE.Mesh).geometry;
       });
+      disposeGltfScene(gltf.scene, rockGeo);
       if (!rockGeo) return;
+      track(rockGeo);
       const stoneMat = track(
         new THREE.MeshStandardMaterial({
           vertexColors: true,
@@ -415,6 +448,7 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     fungusGroup,
     glassMat,
     dispose: () => {
+      disposed = true;
       for (const d of disposables) d.dispose();
     },
   };

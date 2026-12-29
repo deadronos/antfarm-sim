@@ -181,8 +181,16 @@ export class AntInstancedRenderer {
       const gltf = await loader.loadAsync(`${base}models/${filename}`);
       let found: THREE.BufferGeometry | null = null;
       gltf.scene.traverse((obj) => {
-        if (!found && (obj as THREE.Mesh).isMesh) {
-          found = (obj as THREE.Mesh).geometry.clone();
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        if (!found) {
+          found = mesh.geometry.clone();
+        }
+        mesh.geometry?.dispose();
+        if (Array.isArray(mesh.material)) {
+          for (const m of mesh.material) m.dispose();
+        } else {
+          mesh.material?.dispose();
         }
       });
       if (!found) throw new Error(`No mesh geometry found in ${filename}`);
@@ -195,7 +203,12 @@ export class AntInstancedRenderer {
         loadGeo('ant_major.glb'),
         loadGeo('ant_queen.glb'),
       ]);
-      if (this.disposed) return;
+      if (this.disposed) {
+        minorGeo.dispose();
+        majorGeo.dispose();
+        queenGeo.dispose();
+        return;
+      }
 
       this.minorBatch = this.createBatch(minorGeo, MAX_MINORS);
       this.majorBatch = this.createBatch(majorGeo, MAX_MAJORS);
@@ -369,11 +382,16 @@ export class AntInstancedRenderer {
     this.disposed = true;
     this.chitinMat.dispose();
     this.minorBatch?.mesh.geometry.dispose();
+    this.minorBatch?.mesh.dispose();
     this.majorBatch?.mesh.geometry.dispose();
+    this.majorBatch?.mesh.dispose();
     this.queenBatch?.mesh.geometry.dispose();
+    this.queenBatch?.mesh.dispose();
     this.carryOrbInst.geometry.dispose();
     (this.carryOrbInst.material as THREE.Material).dispose();
+    this.carryOrbInst.dispose();
     this.carryLeafInst.geometry.dispose();
     (this.carryLeafInst.material as THREE.Material).dispose();
+    this.carryLeafInst.dispose();
   }
 }
