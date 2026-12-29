@@ -10,10 +10,12 @@ export interface BroodUpdateContext {
   terrain: TerrainGrid;
   fields: FieldSystem;
   antCount: number;
-  nectarPct: number;
+  queenCrop: number;
+  queenVitality: number;
   proteinPct: number;
   moisturePct: number;
   rng: RngFn;
+  onQueenLayEgg: (cropCost: number) => void;
   onEclose: (caste: AntCaste, role: AntRole, x: number, y: number, nurseryName: string) => void;
 }
 
@@ -61,26 +63,27 @@ export class BroodSystem {
     // Emit brood pheromone around nursery
     ctx.fields.depositPheromone(nursery.x, nursery.y, 'brood', 0.16 * dt);
 
-    // Queen lays eggs periodically when well-nourished
-    this.eggLayTimer += dt;
-    if (
-      this.eggLayTimer > 12 &&
-      this.brood.length < 48 &&
-      ctx.antCount < 180 &&
-      ctx.nectarPct > 18
-    ) {
-      this.eggLayTimer = 0;
-      const ex = queenChamber.x + (ctx.rng() - 0.5) * 6;
-      const ey = ctx.terrain.findFloorY(ex, queenChamber.y) - 0.55;
-      this.brood.push({
-        id: this.nextBroodId++,
-        stage: 'egg',
-        progress: 0,
-        x: ex,
-        y: ey,
-        z: (ctx.rng() - 0.5) * 0.4,
-        carriedByAntId: null,
-      });
+    // Queen lays eggs gated on queen.crop and queenVitality (rewarding active nurse trophallaxis)
+    if (ctx.queenCrop > 0.35 && ctx.queenVitality > 50) {
+      const cropFactor = Math.min(1, Math.max(0, (ctx.queenCrop - 0.35) / 0.55));
+      const vitalityFactor = Math.min(1, Math.max(0.35, (ctx.queenVitality - 50) / 50));
+      const layRate = 0.45 + 0.95 * cropFactor * vitalityFactor;
+      this.eggLayTimer += dt * layRate;
+      if (this.eggLayTimer > 12 && this.brood.length < 48 && ctx.antCount < 180) {
+        this.eggLayTimer = 0;
+        const ex = queenChamber.x + (ctx.rng() - 0.5) * 6;
+        const ey = ctx.terrain.findFloorY(ex, queenChamber.y) - 0.55;
+        this.brood.push({
+          id: this.nextBroodId++,
+          stage: 'egg',
+          progress: 0,
+          x: ex,
+          y: ey,
+          z: (ctx.rng() - 0.5) * 0.4,
+          carriedByAntId: null,
+        });
+        ctx.onQueenLayEgg(0.08);
+      }
     }
 
     const growthRate =

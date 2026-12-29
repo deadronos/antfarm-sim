@@ -28,6 +28,7 @@ import {
   SpeciesId,
   SubstrateId,
   TelemetryPoint,
+  WasteItem,
 } from './types';
 
 export class AntColonyEngine {
@@ -48,6 +49,7 @@ export class AntColonyEngine {
 
   public ants: AntEntity[] = [];
   public foodDrops: FoodDrop[] = [];
+  public wasteItems: WasteItem[] = [];
   public chambers: Chamber[] = [];
   public particles: SoilParticle[] = [];
   public fieldLog: FieldLogEntry[] = [];
@@ -74,7 +76,9 @@ export class AntColonyEngine {
 
   private nextAntId = 101;
   private nextFoodId = 1;
+  private nextWasteId = 1;
   private nextLogId = 1;
+  private deathLogCooldown = 0;
   private fieldTickTimer = 0;
   private collapseTickTimer = 0;
   private historyTimer = 0;
@@ -172,13 +176,16 @@ export class AntColonyEngine {
 
     this.ants = [];
     this.foodDrops = [];
+    this.wasteItems = [];
     this.chambers = [];
     this.particles = [];
     this.fieldLog = [];
     this.history = [];
     this.nextAntId = 101;
     this.nextFoodId = 1;
+    this.nextWasteId = 1;
     this.nextLogId = 1;
+    this.deathLogCooldown = 0;
     this.excavatedChamberCounter = 0;
     this.fieldTickTimer = 0;
     this.collapseTickTimer = 0;
@@ -206,20 +213,72 @@ export class AntColonyEngine {
     this.nav.rebuild(this.terrain, this.chambers);
   }
 
-  private createBehaviorContext(): BehaviorContext {
+  private createBehaviorContext(deadAntIds?: Set<number>): BehaviorContext {
+    const queen = this.ants.find((a) => a.caste === 'queen');
     return {
       speciesId: this.speciesId,
       focus: this.focus,
       chambers: this.chambers,
       foodDrops: this.foodDrops,
       brood: this.broodSystem.brood,
+      wasteItems: this.wasteItems,
       terrain: this.terrain,
       fields: this.fields,
       nav: this.nav,
+      nectarPct: this.nectarPct,
+      seedsPct: this.seedsPct,
+      fungusBiomassPct: this.fungusBiomassPct,
+      queenCrop: queen ? queen.crop : 0.8,
       rng: this.rng,
       onDeliverFood: (kind) => this.creditDeliveredFood(kind),
       onDepositSoilMound: (entX) => this.terrain.depositSoilOnMound(entX, this.rng),
+      onAntDied: (ant) => {
+        deadAntIds?.add(ant.id);
+        this.handleAntDeath(ant);
+      },
     };
+  }
+
+  private handleAntDeath(ant: AntEntity): void {
+    // Release any carried brood or waste so another worker can recover it
+    for (const b of this.broodSystem.brood) {
+      if (b.carriedByAntId === ant.id) {
+        b.carriedByAntId = null;
+      }
+    }
+    for (const w of this.wasteItems) {
+      if (w.carriedByAntId === ant.id) {
+        w.carriedByAntId = null;
+      }
+    }
+
+    if (this.wasteItems.length < 40) {
+      const floorY =
+        ant.y <= this.terrain.getSurfaceY(ant.x) + 0.5
+          ? this.terrain.getSurfaceY(ant.x) - 0.45
+          : this.terrain.findFloorY(ant.x, ant.y) - 0.5;
+      this.wasteItems.push({
+        id: this.nextWasteId++,
+        kind: 'corpse',
+        x: ant.x,
+        y: floorY,
+        z: ant.z,
+        carriedByAntId: null,
+        inCompost: false,
+        decay: 0,
+      });
+    }
+
+    if (this.deathLogCooldown <= 0) {
+      const compost = this.chambers.find((c) => c.kind === 'compost');
+      this.addLog(
+        compost
+          ? `Worker #${ant.id} perished; undertakers initiating necrophoresis to ${compost.name}.`
+          : `Worker #${ant.id} perished; undertakers clearing remains to surface perimeter.`,
+        'social'
+      );
+      this.deathLogCooldown = 25;
+    }
   }
 
   private createLocomotionContext(behaviorCtx: BehaviorContext): LocomotionContext {
@@ -236,12 +295,12 @@ export class AntColonyEngine {
   }
 
   private creditDeliveredFood(kind: FoodKind): void {
-    if (kind === 'honeydew') this.nectarPct = clamp(this.nectarPct + 0.9, 0, 100);
-    else if (kind === 'seed') this.seedsPct = clamp(this.seedsPct + 0.85, 0, 100);
-    else if (kind === 'protein') this.proteinPct = clamp(this.proteinPct + 0.95, 0, 100);
+    if (kind === 'honeydew') this.nectarPct = clamp(this.nectarPct + 1.25, 0, 100);
+    else if (kind === 'seed') this.seedsPct = clamp(this.seedsPct + 1.15, 0, 100);
+    else if (kind === 'protein') this.proteinPct = clamp(this.proteinPct + 1.3, 0, 100);
     else if (kind === 'leaf') {
-      this.fungusBiomassPct = clamp(this.fungusBiomassPct + 1.35, 0, 100);
-      this.nectarPct = clamp(this.nectarPct + 0.45, 0, 100);
+      this.fungusBiomassPct = clamp(this.fungusBiomassPct + 1.6, 0, 100);
+      this.nectarPct = clamp(this.nectarPct + 0.6, 0, 100);
     }
   }
 
@@ -564,17 +623,14 @@ export class AntColonyEngine {
       kind,
     });
 
+    // Reserves only increase when foragers actually harvest and deliver to Granary / Fungus Garden
     if (kind === 'honeydew') {
-      this.nectarPct = clamp(this.nectarPct + 5, 0, 100);
       this.addLog('Golden honeydew droplet placed. Foragers following scent plume.', 'forage');
     } else if (kind === 'seed') {
-      this.seedsPct = clamp(this.seedsPct + 5, 0, 100);
       this.addLog('Crushed botanical seeds scattered on surface.', 'forage');
     } else if (kind === 'protein') {
-      this.proteinPct = clamp(this.proteinPct + 6, 0, 100);
       this.addLog('Insect protein morsel placed. Larval nurses alerted.', 'forage');
     } else {
-      this.fungusBiomassPct = clamp(this.fungusBiomassPct + 5, 0, 100);
       this.addLog('Fresh leaf cuttings dropped on moss. Workers slicing fragments.', 'forage');
     }
 
@@ -708,12 +764,14 @@ export class AntColonyEngine {
       );
     }
     const idealMoisture = Math.abs(this.moisturePct - sub.baseMoisture) < 22;
-    const wellFed = this.nectarPct > 25 && this.proteinPct > 20;
+    const queen = this.ants.find((a) => a.caste === 'queen');
+    const wellFed = queen ? queen.crop > 0.35 && this.proteinPct > 15 : this.nectarPct > 25 && this.proteinPct > 20;
     this.queenVitality = clamp(
       this.queenVitality + (idealMoisture && wellFed ? 0.05 : -0.07) * dt,
-      65,
+      45,
       100
     );
+    this.deathLogCooldown = Math.max(0, this.deathLogCooldown - dt);
 
     // Periodic 2D pheromone diffusion + moisture percolation
     this.fieldTickTimer += dt;
@@ -753,20 +811,27 @@ export class AntColonyEngine {
       if (this.history.length > 28) this.history.shift();
     }
 
-    const behaviorCtx = this.createBehaviorContext();
+    const deadAntIds = new Set<number>();
+    const behaviorCtx = this.createBehaviorContext(deadAntIds);
     const locoCtx = this.createLocomotionContext(behaviorCtx);
 
-    // Brood development & Queen egg laying
+    // Brood development & Queen crop-gated egg laying
     this.broodSystem.update(dt, {
       speciesId: this.speciesId,
       chambers: this.chambers,
       terrain: this.terrain,
       fields: this.fields,
       antCount: this.ants.length,
-      nectarPct: this.nectarPct,
+      queenCrop: queen ? queen.crop : 0,
+      queenVitality: this.queenVitality,
       proteinPct: this.proteinPct,
       moisturePct: this.moisturePct,
       rng: this.rng,
+      onQueenLayEgg: (cropCost) => {
+        if (queen) {
+          queen.crop = Math.max(0.08, queen.crop - cropCost);
+        }
+      },
       onEclose: (caste, role, x, y, nurseryName) => {
         const newAnt = createAnt(this.nextAntId++, caste, role, x, y, this.rng);
         newAnt.sclerotization = 0.22;
@@ -788,6 +853,31 @@ export class AntColonyEngine {
       const handled = stepAntBehavior(ant, dt, behaviorCtx);
       if (!handled) {
         stepAntLocomotion(ant, dt, locoCtx);
+      }
+    }
+
+    if (deadAntIds.size > 0) {
+      this.ants = this.ants.filter((a) => !deadAntIds.has(a.id));
+      if (this.selectedAntId !== null && deadAntIds.has(this.selectedAntId)) {
+        this.selectedAntId = this.ants[1]?.id ?? this.ants[0]?.id ?? null;
+      }
+    }
+
+    // Settle & slowly decompose organic waste / corpses in Compost Sump
+    for (let i = this.wasteItems.length - 1; i >= 0; i--) {
+      const w = this.wasteItems[i];
+      if (w.carriedByAntId === null) {
+        const surfY = this.terrain.getSurfaceY(w.x);
+        const floorY = w.y <= surfY + 0.5 ? surfY - 0.45 : this.terrain.findFloorY(w.x, w.y) - 0.5;
+        if (w.y < floorY - 0.25) {
+          w.y = Math.min(floorY, w.y + 18 * dt);
+        }
+      }
+      if (w.inCompost) {
+        w.decay += dt * 0.008;
+        if (w.decay >= 1) {
+          this.wasteItems.splice(i, 1);
+        }
       }
     }
 

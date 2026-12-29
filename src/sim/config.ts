@@ -27,6 +27,7 @@ export const SPECIES_LIST: SpeciesConfig[] = [
     majorRatio: 0.14,
     hasFungusGarden: false,
     preferredFood: 'honeydew',
+    maxLifespanHours: 720,
   },
   {
     id: 'camponotus',
@@ -47,6 +48,7 @@ export const SPECIES_LIST: SpeciesConfig[] = [
     majorRatio: 0.28,
     hasFungusGarden: false,
     preferredFood: 'protein',
+    maxLifespanHours: 960,
   },
   {
     id: 'atta_cephalotes',
@@ -67,6 +69,7 @@ export const SPECIES_LIST: SpeciesConfig[] = [
     majorRatio: 0.22,
     hasFungusGarden: true,
     preferredFood: 'leaf',
+    maxLifespanHours: 840,
   },
 ];
 

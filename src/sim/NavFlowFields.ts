@@ -13,6 +13,7 @@ export class NavFlowFields {
   private readonly distToNursery: Int16Array;
   private readonly distToQueen: Int16Array;
   private readonly distToFungus: Int16Array;
+  private readonly distToCompost: Int16Array;
   private surfaceEntrances: number[] = [Math.round(GRID_W * 0.5)];
   private readonly bfsQueue: Int32Array;
 
@@ -23,6 +24,7 @@ export class NavFlowFields {
     this.distToNursery = new Int16Array(size);
     this.distToQueen = new Int16Array(size);
     this.distToFungus = new Int16Array(size);
+    this.distToCompost = new Int16Array(size);
     this.bfsQueue = new Int32Array(size);
   }
 
@@ -78,6 +80,13 @@ export class NavFlowFields {
     if (ant.task === 'returning_food') {
       return ant.carrying === 'leaf' && hasFungusGarden ? this.distToFungus : this.distToGranary;
     }
+    if (ant.task === 'carrying_waste') {
+      if (ant.carrying === 'waste') {
+        const compost = chambers.find((c) => c.kind === 'compost');
+        return compost ? this.distToCompost : this.distToSurface;
+      }
+      return null;
+    }
     if (ant.task === 'tending_brood' || ant.task === 'carrying_brood') {
       const qc = chambers[0];
       if (ant.task === 'tending_brood' && qc && dist(ant.targetX, ant.targetY, qc.x, qc.y) < 15) {
@@ -131,6 +140,7 @@ export class NavFlowFields {
     const nursery = chambers[1] || queen;
     const granary = chambers[2] || queen;
     const fungus = chambers.find((c) => c.kind === 'fungus') || chambers[3] || queen;
+    const compost = chambers.find((c) => c.kind === 'compost') || chambers[3] || queen;
 
     if (queen) {
       const qy = Math.round(terrain.findFloorY(queen.x, queen.y) - 1.5);
@@ -147,6 +157,10 @@ export class NavFlowFields {
     if (fungus) {
       const fy = Math.round(terrain.findFloorY(fungus.x, fungus.y) - 1.5);
       this.computeBfsField([[Math.round(fungus.x), fy]], this.distToFungus, terrain);
+    }
+    if (compost) {
+      const cy = Math.round(terrain.findFloorY(compost.x, compost.y) - 1.5);
+      this.computeBfsField([[Math.round(compost.x), cy]], this.distToCompost, terrain);
     }
   }
 

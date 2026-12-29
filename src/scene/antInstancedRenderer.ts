@@ -332,10 +332,16 @@ export class AntInstancedRenderer {
           );
           this.dummy.rotation.set(0, 0, worldAngle);
           const itemScale =
-            ant.carrying === 'brood' ? 1.15 : ant.carrying === 'soil' ? 0.78 : 0.95;
+            ant.carrying === 'brood'
+              ? 1.15
+              : ant.carrying === 'waste'
+                ? 1.05
+                : ant.carrying === 'soil'
+                  ? 0.78
+                  : 0.95;
           this.dummy.scale.set(
-            scale * itemScale * (ant.carrying === 'brood' ? 1.45 : 1),
-            scale * itemScale * (ant.carrying === 'brood' ? 0.8 : 1),
+            scale * itemScale * (ant.carrying === 'brood' || ant.carrying === 'waste' ? 1.4 : 1),
+            scale * itemScale * (ant.carrying === 'brood' || ant.carrying === 'waste' ? 0.8 : 1),
             scale * itemScale
           );
           this.dummy.updateMatrix();
@@ -345,6 +351,7 @@ export class AntInstancedRenderer {
           else if (ant.carrying === 'seed') this.colorOut.setHex(0xeab308);
           else if (ant.carrying === 'protein') this.colorOut.setHex(0xd97766);
           else if (ant.carrying === 'brood') this.colorOut.setHex(0xfbf7ec);
+          else if (ant.carrying === 'waste') this.colorOut.setHex(0x4a3d33);
           else this.colorOut.setHex(sub.strataColors[1]);
 
           this.carryOrbInst.setColorAt(orbIdx, this.colorOut);
