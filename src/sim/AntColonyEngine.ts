@@ -12,6 +12,7 @@ import { FieldSystem } from './FieldSystem';
 import { clamp, dist } from './math';
 import { NavFlowFields } from './NavFlowFields';
 import { createDefaultSeed, createMulberry32, RngFn } from './prng';
+import { SpatialHash } from './SpatialHash';
 import { Pebble, TerrainGrid } from './TerrainGrid';
 import {
   AntEntity,
@@ -46,6 +47,7 @@ export class AntColonyEngine {
   public readonly fields = new FieldSystem();
   public readonly nav = new NavFlowFields();
   public readonly broodSystem = new BroodSystem();
+  public readonly spatialHash = new SpatialHash();
 
   public ants: AntEntity[] = [];
   public foodDrops: FoodDrop[] = [];
@@ -213,6 +215,7 @@ export class AntColonyEngine {
     this.terrain.terrainVersion++;
     this.fields.moistureDirty = true;
     this.nav.rebuild(this.terrain, this.chambers);
+    this.spatialHash.rebuild(this.ants);
   }
 
   private createBehaviorContext(deadAntIds?: Set<number>): BehaviorContext {
@@ -302,6 +305,7 @@ export class AntColonyEngine {
       terrain: this.terrain,
       fields: this.fields,
       nav: this.nav,
+      spatialHash: this.spatialHash,
       rng: this.rng,
       onAssignWorkerTask: (ant) => assignWorkerTask(ant, behaviorCtx),
     };
@@ -868,6 +872,9 @@ export class AntColonyEngine {
       },
     });
 
+    // Rebuild O(1) spatial hash once per tick before locomotion separation
+    this.spatialHash.rebuild(this.ants);
+
     // Update all ants + emergent social interactions (trophallaxis)
     for (const ant of this.ants) {
       const handled = stepAntBehavior(ant, dt, behaviorCtx);
@@ -881,6 +888,7 @@ export class AntColonyEngine {
       if (this.selectedAntId !== null && deadAntIds.has(this.selectedAntId)) {
         this.selectedAntId = this.ants[1]?.id ?? this.ants[0]?.id ?? null;
       }
+      this.spatialHash.rebuild(this.ants);
     }
 
     // Settle & slowly decompose organic waste / corpses in Compost Sump
@@ -901,7 +909,7 @@ export class AntColonyEngine {
       }
     }
 
-    checkTrophallaxisEncounters(this.ants, this.elapsedSimSeconds, (particle) => {
+    checkTrophallaxisEncounters(this.ants, this.spatialHash, this.elapsedSimSeconds, (particle) => {
       this.trophallaxisEvents++;
       this.particles.push(particle);
     });

@@ -3,6 +3,7 @@ import { FieldSystem } from './FieldSystem';
 import { clamp, dist, normalizeAngle, turnToward } from './math';
 import { NavFlowFields } from './NavFlowFields';
 import { RngFn } from './prng';
+import { SpatialHash } from './SpatialHash';
 import { TerrainGrid } from './TerrainGrid';
 import { AntEntity, Chamber, SpeciesId, SubstrateId } from './types';
 
@@ -13,6 +14,7 @@ export interface LocomotionContext {
   terrain: TerrainGrid;
   fields: FieldSystem;
   nav: NavFlowFields;
+  spatialHash: SpatialHash;
   rng: RngFn;
   onAssignWorkerTask: (ant: AntEntity) => void;
 }
@@ -109,6 +111,9 @@ export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionCon
     }
   }
 
+  // 1c. Gentle lateral separation & oncoming tunnel traffic yielding via O(1) spatial hash
+  const separationBias = ctx.spatialHash.computeSeparationSteer(ant, 2.6);
+
   // Floor-hugging gravity bias when walking horizontally across an open chamber
   const climbingSteeply = Math.sin(desiredAngle) < -0.58;
   if (!climbingSteeply && heightAboveFloor > 1.25 && heightAboveFloor < 18) {
@@ -145,7 +150,7 @@ export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionCon
     ant.angle = normalizeAngle(ant.angle + turnDir * maxTurn * 1.25);
   } else {
     const centerBias = (wLeft - wRight) * 0.55;
-    const goalSteer = desiredAngle + centerBias;
+    const goalSteer = desiredAngle + centerBias + separationBias;
     ant.angle = turnToward(ant.angle, goalSteer, maxTurn);
   }
 
