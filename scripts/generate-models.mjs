@@ -26,18 +26,16 @@ fs.mkdirSync(OUT_DIR, { recursive: true });
 // ---------------------------------------------------------------------------
 
 /**
- * Tag a BufferGeometry with baked vertex colors (COLOR_0) and _ANIM (vec4).
+ * Tag a BufferGeometry with baked vertex colors (COLOR_0) and _ANIM (vec4)
+ * while preserving triangle indices for compact GLBs and shared-vertex shading.
  */
 function tagGeometry(geo, colorFn, animFn) {
-  // Compute smooth interpolated vertex normals BEFORE converting to non-indexed
-  // so organic spheres/tubes stay silky-smooth in macro close-ups!
-  const smoothSource = geo.clone();
-  if (!smoothSource.attributes.normal) {
-    smoothSource.computeVertexNormals();
+  const indexed = geo.clone();
+  if (!indexed.attributes.normal) {
+    indexed.computeVertexNormals();
   }
-  const nonIndexed = smoothSource.index ? smoothSource.toNonIndexed() : smoothSource;
-  const pos = nonIndexed.attributes.position;
-  const nrm = nonIndexed.attributes.normal;
+  const pos = indexed.attributes.position;
+  const nrm = indexed.attributes.normal;
   const count = pos.count;
 
   const colors = new Float32Array(count * 3);
@@ -63,33 +61,51 @@ function tagGeometry(geo, colorFn, animFn) {
     anims[i * 4 + 3] = a[3];
   }
 
-  nonIndexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  nonIndexed.setAttribute('_anim', new THREE.BufferAttribute(anims, 4));
+  indexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  indexed.setAttribute('_anim', new THREE.BufferAttribute(anims, 4));
   // Strip unused UVs to keep GLB compact and consistent across merged parts
-  if (nonIndexed.attributes.uv) nonIndexed.deleteAttribute('uv');
-  return nonIndexed;
+  if (indexed.attributes.uv) indexed.deleteAttribute('uv');
+  return indexed;
 }
 
 /**
- * Merge an array of tagged non-indexed BufferGeometries into one geometry.
+ * Merge an array of tagged indexed BufferGeometries into one indexed geometry.
  */
 function mergeTagged(parts) {
   let totalVerts = 0;
-  for (const g of parts) totalVerts += g.attributes.position.count;
+  let totalIndices = 0;
+  for (const g of parts) {
+    const vc = g.attributes.position.count;
+    totalVerts += vc;
+    totalIndices += g.index ? g.index.count : vc;
+  }
 
   const position = new Float32Array(totalVerts * 3);
   const normal = new Float32Array(totalVerts * 3);
   const color = new Float32Array(totalVerts * 3);
   const anim = new Float32Array(totalVerts * 4);
+  const indices = totalVerts <= 65535 ? new Uint16Array(totalIndices) : new Uint32Array(totalIndices);
 
-  let offset = 0;
+  let vertOffset = 0;
+  let idxOffset = 0;
   for (const g of parts) {
     const c = g.attributes.position.count;
-    position.set(g.attributes.position.array, offset * 3);
-    normal.set(g.attributes.normal.array, offset * 3);
-    color.set(g.attributes.color.array, offset * 3);
-    anim.set(g.attributes._anim.array, offset * 4);
-    offset += c;
+    position.set(g.attributes.position.array, vertOffset * 3);
+    normal.set(g.attributes.normal.array, vertOffset * 3);
+    color.set(g.attributes.color.array, vertOffset * 3);
+    anim.set(g.attributes._anim.array, vertOffset * 4);
+
+    if (g.index) {
+      const srcIdx = g.index.array;
+      for (let i = 0; i < srcIdx.length; i++) {
+        indices[idxOffset++] = srcIdx[i] + vertOffset;
+      }
+    } else {
+      for (let i = 0; i < c; i++) {
+        indices[idxOffset++] = vertOffset + i;
+      }
+    }
+    vertOffset += c;
   }
 
   const out = new THREE.BufferGeometry();
@@ -97,6 +113,7 @@ function mergeTagged(parts) {
   out.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
   out.setAttribute('color', new THREE.BufferAttribute(color, 3));
   out.setAttribute('_anim', new THREE.BufferAttribute(anim, 4));
+  out.setIndex(new THREE.BufferAttribute(indices, 1));
   return out;
 }
 
@@ -681,6 +698,13 @@ function writeGLB(geometry, outPath, meshName) {
   const animArr = new Float32Array(geometry.attributes._anim.array);
   const count = posArr.length / 3;
 
+  const useUint16 = count <= 65535;
+  const idxArr = geometry.index
+    ? useUint16
+      ? new Uint16Array(geometry.index.array)
+      : new Uint32Array(geometry.index.array)
+    : null;
+
   // Compute POSITION min/max required by glTF 2.0 spec
   const minPos = [Infinity, Infinity, Infinity];
   const maxPos = [-Infinity, -Infinity, -Infinity];
@@ -696,27 +720,83 @@ function writeGLB(geometry, outPath, meshName) {
     if (z > maxPos[2]) maxPos[2] = z;
   }
 
-  const chunks = [
-    Buffer.from(posArr.buffer),
-    Buffer.from(nrmArr.buffer),
-    Buffer.from(colArr.buffer),
-    Buffer.from(animArr.buffer),
+  const chunkEntries = [
+    { buf: Buffer.from(posArr.buffer), target: 34962 }, // ARRAY_BUFFER
+    { buf: Buffer.from(nrmArr.buffer), target: 34962 },
+    { buf: Buffer.from(colArr.buffer), target: 34962 },
+    { buf: Buffer.from(animArr.buffer), target: 34962 },
   ];
+  if (idxArr) {
+    chunkEntries.push({ buf: Buffer.from(idxArr.buffer), target: 34963 }); // ELEMENT_ARRAY_BUFFER
+  }
 
   const bufferViews = [];
+  const paddedChunks = [];
   let byteOffset = 0;
-  for (const buf of chunks) {
+  for (const { buf, target } of chunkEntries) {
     bufferViews.push({
       buffer: 0,
       byteOffset,
       byteLength: buf.byteLength,
-      target: 34962, // ARRAY_BUFFER
+      target,
     });
+    paddedChunks.push(buf);
     byteOffset += buf.byteLength;
+    const pad = (4 - (byteOffset % 4)) % 4;
+    if (pad > 0) {
+      paddedChunks.push(Buffer.alloc(pad));
+      byteOffset += pad;
+    }
   }
 
-  const binPadding = (4 - (byteOffset % 4)) % 4;
-  const binBuffer = Buffer.concat([...chunks, Buffer.alloc(binPadding)]);
+  const binBuffer = Buffer.concat(paddedChunks);
+
+  const primitive = {
+    attributes: {
+      POSITION: 0,
+      NORMAL: 1,
+      COLOR_0: 2,
+      _ANIM: 3,
+    },
+    mode: 4, // TRIANGLES
+  };
+  const accessors = [
+    {
+      bufferView: 0,
+      componentType: 5126, // FLOAT
+      count,
+      type: 'VEC3',
+      min: minPos,
+      max: maxPos,
+    },
+    {
+      bufferView: 1,
+      componentType: 5126,
+      count,
+      type: 'VEC3',
+    },
+    {
+      bufferView: 2,
+      componentType: 5126,
+      count,
+      type: 'VEC3',
+    },
+    {
+      bufferView: 3,
+      componentType: 5126,
+      count,
+      type: 'VEC4',
+    },
+  ];
+  if (idxArr) {
+    primitive.indices = 4;
+    accessors.push({
+      bufferView: 4,
+      componentType: useUint16 ? 5123 : 5125, // UNSIGNED_SHORT or UNSIGNED_INT
+      count: idxArr.length,
+      type: 'SCALAR',
+    });
+  }
 
   const gltf = {
     asset: { version: '2.0', generator: 'Formicarium Lab Procedural Sculptor v2' },
@@ -726,49 +806,12 @@ function writeGLB(geometry, outPath, meshName) {
     meshes: [
       {
         name: meshName,
-        primitives: [
-          {
-            attributes: {
-              POSITION: 0,
-              NORMAL: 1,
-              COLOR_0: 2,
-              _ANIM: 3,
-            },
-            mode: 4, // TRIANGLES
-          },
-        ],
+        primitives: [primitive],
       },
     ],
     buffers: [{ byteLength: binBuffer.byteLength }],
     bufferViews,
-    accessors: [
-      {
-        bufferView: 0,
-        componentType: 5126, // FLOAT
-        count,
-        type: 'VEC3',
-        min: minPos,
-        max: maxPos,
-      },
-      {
-        bufferView: 1,
-        componentType: 5126,
-        count,
-        type: 'VEC3',
-      },
-      {
-        bufferView: 2,
-        componentType: 5126,
-        count,
-        type: 'VEC3',
-      },
-      {
-        bufferView: 3,
-        componentType: 5126,
-        count,
-        type: 'VEC4',
-      },
-    ],
+    accessors,
   };
 
   let jsonBuf = Buffer.from(JSON.stringify(gltf), 'utf8');
@@ -793,7 +836,10 @@ function writeGLB(geometry, outPath, meshName) {
 
   const glb = Buffer.concat([header, jsonHeader, jsonBuf, binHeader, binBuffer]);
   fs.writeFileSync(outPath, glb);
-  console.log(`Generated ${path.basename(outPath)} (${count} vertices, ${(glb.byteLength / 1024).toFixed(1)} KB)`);
+  const tris = idxArr ? idxArr.length / 3 : count / 3;
+  console.log(
+    `Generated ${path.basename(outPath)} (${count} vertices, ${tris} tris, ${(glb.byteLength / 1024).toFixed(1)} KB)`
+  );
 }
 
 // ---------------------------------------------------------------------------

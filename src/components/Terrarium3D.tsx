@@ -7,6 +7,7 @@ import {
   buildSurfaceTerrainGeometry,
   buildVolumetricTunnelGeometry,
   gridToWorld,
+  gridToWorldOut,
   SoilTexturePainter,
   WORLD_D,
   WORLD_H,
@@ -342,6 +343,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
     overlayCanvas.width = GRID_W;
     overlayCanvas.height = GRID_H;
     const overlayCtx = overlayCanvas.getContext('2d')!;
+    const overlayImg = overlayCtx.createImageData(GRID_W, GRID_H);
     const overlayTex = new THREE.CanvasTexture(overlayCanvas);
     overlayTex.minFilter = THREE.LinearFilter;
     overlayTex.magFilter = THREE.LinearFilter;
@@ -484,8 +486,8 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
     };
 
     const paintScientificOverlay = (eng: AntColonyEngine, mode: OverlayMode) => {
-      const img = overlayCtx.createImageData(GRID_W, GRID_H);
-      const d = img.data;
+      const d = overlayImg.data;
+      d.fill(0);
       if (mode === 'pheromones') {
         for (let i = 0; i < GRID_W * GRID_H; i++) {
           const fp = eng.foodPheromone[i];
@@ -542,7 +544,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
           d[p + 3] = 120;
         }
       }
-      overlayCtx.putImageData(img, 0, 0);
+      overlayCtx.putImageData(overlayImg, 0, 0);
       overlayTex.needsUpdate = true;
     };
 
@@ -550,6 +552,8 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
     let isCarving = false;
+    let lastSoilRebuildMs = -Infinity;
+    let soilRebuildImmediate = true;
 
     const getHitPoint = (
       clientX: number,
@@ -586,6 +590,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       if (tool === 'dig') {
         controls.enabled = false;
         isCarving = true;
+        soilRebuildImmediate = true;
         const rad = brush === 'chamber' ? 7.8 : 4.2;
         eng.carveAt(hit.gx, hit.gy, rad, true);
         cb?.();
@@ -593,6 +598,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
         eng.dropFoodAt(hit.gx, hit.gy, fKind);
         cb?.();
       } else if (tool === 'mist') {
+        soilRebuildImmediate = true;
         eng.mistAt(hit.gx);
         cb?.();
       } else if (tool === 'inspect') {
@@ -630,6 +636,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       }
 
       if (isCarving && hit) {
+        soilRebuildImmediate = true;
         const rad = propsRef.current.digBrush === 'chamber' ? 6.8 : 3.8;
         propsRef.current.engine.carveAt(hit.gx, hit.gy, rad, false);
         propsRef.current.onInteract?.();
@@ -666,6 +673,8 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
     // --- MAIN ANIMATION LOOP ---
     const dummy = new THREE.Object3D();
     const colorTmp = new THREE.Color();
+    const posTmp = new THREE.Vector3();
+    const desiredPosTmp = new THREE.Vector3();
     const projVec = new THREE.Vector3();
     let lastTime = performance.now();
     let rafId = 0;
@@ -700,9 +709,19 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       // 1. Step simulation
       eng.step(realDt, spd);
 
-      // 2. Rebuild volumetric 3D soil & textures when modified
-      if (eng.soilDirty || lastSubstrate !== eng.substrateId || lastTerrainVersion !== eng.terrainVersion) {
+      // 2. Rebuild volumetric 3D soil & textures when modified (~10 Hz throttle, immediate on user sculpting)
+      const soilNeedsRebuild =
+        eng.soilDirty || lastSubstrate !== eng.substrateId || lastTerrainVersion !== eng.terrainVersion;
+      if (
+        soilNeedsRebuild &&
+        (soilRebuildImmediate ||
+          lastSubstrate !== eng.substrateId ||
+          isCarving ||
+          now - lastSoilRebuildMs >= 100)
+      ) {
         rebuildSoilVisuals(eng);
+        lastSoilRebuildMs = now;
+        soilRebuildImmediate = false;
       }
 
       // 3. Circadian daylight + authentic Red-Spectrum Entomology Darkroom Lamp
@@ -735,8 +754,8 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       const fungusChamber = eng.chambers.find((c) => c.kind === 'fungus');
       if (spec.hasFungusGarden && fungusChamber) {
         enclosure.fungusGroup.visible = true;
-        const fp = gridToWorld(fungusChamber.x, fungusChamber.y + 1.2, 0);
-        enclosure.fungusGroup.position.copy(fp);
+        gridToWorldOut(fungusChamber.x, fungusChamber.y + 1.2, 0, posTmp);
+        enclosure.fungusGroup.position.copy(posTmp);
         const fScale = 0.6 + (eng.fungusBiomassPct / 100) * 0.65;
         enclosure.fungusGroup.scale.setScalar(fScale);
       } else {
@@ -764,14 +783,14 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       if (!isPrev) {
         if (preset === 'follow' && selectedPos) {
           const desiredTarget = selectedPos;
-          const desiredPos = new THREE.Vector3(
+          desiredPosTmp.set(
             selectedPos.x + 0.35,
             selectedPos.y + 0.3,
             selectedPos.z + 3.4
           );
           const lerpAlpha = Math.min(1, realDt * 4.5);
           controls.target.lerp(desiredTarget, lerpAlpha);
-          camera.position.lerp(desiredPos, lerpAlpha);
+          camera.position.lerp(desiredPosTmp, lerpAlpha);
         } else if (camGoalPos.current && camGoalTarget.current) {
           const lerpAlpha = Math.min(1, realDt * 5.2);
           camera.position.lerp(camGoalPos.current, lerpAlpha);
@@ -788,8 +807,8 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       for (let i = 0; i < eng.brood.length && bIdx < MAX_BROOD; i++) {
         const b = eng.brood[i];
         if (b.carriedByAntId !== null) continue; // rendered in carrying ant's mandibles!
-        const wp = gridToWorld(b.x, b.y, b.z);
-        dummy.position.set(wp.x, wp.y, wp.z);
+        gridToWorldOut(b.x, b.y, b.z, posTmp);
+        dummy.position.copy(posTmp);
         dummy.rotation.set(0.2, (b.id % 7) * 0.35, (b.id % 5) * 0.4);
         const s = b.stage === 'egg' ? 0.52 : b.stage === 'larva' ? 0.88 : 1.12;
         dummy.scale.setScalar(s);
@@ -810,9 +829,9 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       foodInst.count = fCount;
       for (let i = 0; i < fCount; i++) {
         const f = eng.foodDrops[i];
-        const wp = gridToWorld(f.x, f.y, f.z);
+        gridToWorldOut(f.x, f.y, f.z, posTmp);
         const ratio = Math.max(0.38, f.amount / f.maxAmount);
-        dummy.position.set(wp.x, wp.y + 0.05, wp.z);
+        dummy.position.set(posTmp.x, posTmp.y + 0.05, posTmp.z);
         if (f.kind === 'leaf') {
           dummy.rotation.set(0.35, i * 1.1, 0.2);
           dummy.scale.set(ratio * 1.45, ratio * 0.25, ratio * 1.05);
@@ -842,9 +861,9 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       partInst.count = pCount;
       for (let i = 0; i < pCount; i++) {
         const p = eng.particles[i];
-        const wp = gridToWorld(p.x, p.y, p.z);
+        gridToWorldOut(p.x, p.y, p.z, posTmp);
         const fade = Math.max(0.05, 1 - p.life / p.maxLife);
-        dummy.position.copy(wp);
+        dummy.position.copy(posTmp);
         dummy.rotation.set(p.life * 6, p.life * 4, 0);
         dummy.scale.setScalar(p.size * fade * 2.2);
         dummy.updateMatrix();
@@ -867,8 +886,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
         const w = container.clientWidth;
         const h = container.clientHeight;
         const pins: ProjectedChamberPin[] = eng.chambers.slice(0, 8).map((ch) => {
-          const wp = gridToWorld(ch.x, ch.y - 2.6, 0.22);
-          projVec.copy(wp).project(camera);
+          gridToWorldOut(ch.x, ch.y - 2.6, 0.22, projVec).project(camera);
           const visible = projVec.z < 1 && projVec.x > -0.94 && projVec.x < 0.94 && projVec.y > -0.9 && projVec.y < 0.9;
           return {
             id: ch.id,
