@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
-import { GRID_W, SURFACE_BASE_Y } from '../sim/config';
+import { SURFACE_BASE_Y } from '../sim/config';
 import { gridToWorld, WORLD_D, WORLD_H, WORLD_W } from './marchingSquaresSoil';
 
 export interface TerrariumEnclosure {
@@ -9,6 +9,7 @@ export interface TerrariumEnclosure {
   mossMat: THREE.MeshStandardMaterial;
   fungusGroup: THREE.Group;
   glassMat: THREE.MeshPhysicalMaterial;
+  updateSurfaceProps: (engine: AntColonyEngine) => void;
   dispose: () => void;
 }
 
@@ -252,6 +253,24 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
   const decorGroup = new THREE.Group();
   group.add(decorGroup);
 
+  let currentEngine = engine;
+  const surfaceProps: Array<{ object: THREE.Object3D; gx: number; gz: number; yOffset: number }> = [];
+  const registerSurfaceProp = (object: THREE.Object3D, gx: number, gz: number, yOffset: number) => {
+    const sy = currentEngine.surfaceY[gx] ?? SURFACE_BASE_Y;
+    const wp = gridToWorld(gx, sy, gz);
+    object.position.set(wp.x, wp.y + yOffset, wp.z);
+    surfaceProps.push({ object, gx, gz, yOffset });
+  };
+  const updateSurfaceProps = (eng: AntColonyEngine) => {
+    currentEngine = eng;
+    for (let i = 0; i < surfaceProps.length; i++) {
+      const p = surfaceProps[i];
+      const sy = eng.surfaceY[p.gx] ?? SURFACE_BASE_Y;
+      const wp = gridToWorld(p.gx, sy, p.gz);
+      p.object.position.set(wp.x, wp.y + p.yOffset, wp.z);
+    }
+  };
+
   const mossMat = track(
     new THREE.MeshStandardMaterial({
       color: 0x457439,
@@ -264,10 +283,8 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
   const mossClusters = [14, 24, 38, 62, 114, 132, 152, 166];
   const tuftGeo = track(new THREE.DodecahedronGeometry(0.32, 2));
   for (const mx of mossClusters) {
-    const sy = engine.surfaceY[mx] ?? SURFACE_BASE_Y;
-    const baseP = gridToWorld(mx, sy, Math.sin(mx * 0.7) * 0.28);
     const cluster = new THREE.Group();
-    cluster.position.set(baseP.x, baseP.y + 0.04, baseP.z);
+    registerSurfaceProp(cluster, mx, Math.sin(mx * 0.7) * 0.28, 0.04);
     for (let t = 0; t < 4; t++) {
       const tuft = new THREE.Mesh(tuftGeo, mossMat);
       const a = (t / 4) * Math.PI * 2 + mx;
@@ -308,10 +325,8 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
       );
       const fernSpots = [22, 66, 128, 160];
       for (const fx of fernSpots) {
-        const sy = engine.surfaceY[fx] ?? SURFACE_BASE_Y;
-        const wp = gridToWorld(fx, sy, Math.cos(fx) * 0.22);
         const fernPlant = new THREE.Group();
-        fernPlant.position.set(wp.x, wp.y + 0.02, wp.z);
+        registerSurfaceProp(fernPlant, fx, Math.cos(fx) * 0.22, 0.02);
         const frondCount = 6;
         for (let f = 0; f < frondCount; f++) {
           const mesh = new THREE.Mesh(frondGeo, fernMat);
@@ -353,10 +368,8 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
         })
       );
       const bx = 42;
-      const sy = engine.surfaceY[bx] ?? SURFACE_BASE_Y;
-      const wp = gridToWorld(bx, sy, -0.15);
       const branch = new THREE.Mesh(woodGeo, branchMat);
-      branch.position.set(wp.x, wp.y + 0.16, wp.z);
+      registerSurfaceProp(branch, bx, -0.15, 0.16);
       branch.rotation.set(0.08, 0.24, -0.06);
       branch.scale.setScalar(1.05);
       branch.castShadow = true;
@@ -396,10 +409,8 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
         [142, -0.18, 0.85],
       ];
       for (const [rx, rz, rScale] of rockSpots) {
-        const sy = engine.surfaceY[rx] ?? SURFACE_BASE_Y;
-        const wp = gridToWorld(rx, sy, rz);
         const stone = new THREE.Mesh(rockGeo, stoneMat);
-        stone.position.set(wp.x, wp.y + 0.06, wp.z);
+        registerSurfaceProp(stone, rx, rz, 0.06);
         stone.rotation.set(0, rx * 0.7, 0);
         stone.scale.setScalar(rScale);
         stone.castShadow = true;
@@ -447,6 +458,7 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     mossMat,
     fungusGroup,
     glassMat,
+    updateSurfaceProps,
     dispose: () => {
       disposed = true;
       for (const d of disposables) d.dispose();

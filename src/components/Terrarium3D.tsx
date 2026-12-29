@@ -479,6 +479,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
         const nextSurf = buildSurfaceTerrainGeometry(eng);
         surfaceTerrainMesh.geometry.dispose();
         surfaceTerrainMesh.geometry = nextSurf;
+        enclosure.updateSurfaceProps(eng);
       }
     };
 

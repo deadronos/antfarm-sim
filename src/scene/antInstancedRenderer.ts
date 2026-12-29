@@ -109,7 +109,6 @@ export class AntInstancedRenderer {
           `#include <begin_vertex>
           float partKind = _anim.x;
           float flex = _anim.y;
-          float pivotX = _anim.z;
           float sideSign = _anim.w;
 
           float legPhase = aAntState.x;
