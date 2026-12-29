@@ -4,6 +4,7 @@ import { FieldSystem } from './FieldSystem';
 import { clamp, dist, turnToward } from './math';
 import { NavFlowFields } from './NavFlowFields';
 import { RngFn } from './prng';
+import { SpatialHash } from './SpatialHash';
 import { TerrainGrid } from './TerrainGrid';
 import {
   AntCaste,
@@ -600,9 +601,10 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
   return false;
 }
 
-/** Detect nearby face-to-face workers for authentic mouth-to-mouth Trophallaxis */
+/** Detect nearby face-to-face workers for authentic mouth-to-mouth Trophallaxis via O(1) spatial hash */
 export function checkTrophallaxisEncounters(
   ants: AntEntity[],
+  spatialHash: SpatialHash,
   elapsedSimSeconds: number,
   onExchange: (particle: SoilParticle) => void
 ): void {
@@ -611,53 +613,53 @@ export function checkTrophallaxisEncounters(
   const rawIdx = Math.floor(Math.max(0, elapsedSimSeconds) * 30);
   const startIdx = ((rawIdx % n) + n) % n;
 
-  // 1. Prioritize Queen trophallaxis whenever a well-fed nurse is nearby
+  // 1. Prioritize Queen trophallaxis whenever a well-fed nurse is nearby (O(1) spatial lookup)
   const queen = ants.find((a) => a.caste === 'queen');
   if (queen && queen.crop < 0.88) {
-    for (let i = 0; i < n; i++) {
-      const donor = ants[i];
+    const minD2 = 0.8 * 0.8;
+    spatialHash.forEachInRadius(queen.x, queen.y, 5.5, (donor, _dx, _dy, d2) => {
       if (
+        d2 <= minD2 ||
         donor.caste === 'queen' ||
         donor.task === 'trophallaxis' ||
         donor.carrying !== 'none' ||
         donor.crop < 0.55
       ) {
-        continue;
+        return false;
       }
-      const d = dist(donor.x, donor.y, queen.x, queen.y);
-      if (d < 5.5 && d > 0.8) {
-        donor.task = 'trophallaxis';
-        donor.partnerId = queen.id;
-        donor.stateTimer = 1.6;
-        donor.targetX = queen.x;
-        donor.targetY = queen.y;
-        donor.vx = 0;
-        donor.vy = 0;
-        donor.mandibleOpen = 0.75;
-        donor.logMessage = 'Feeding the Royal Queen via mouth-to-mouth trophallaxis.';
 
-        const transfer = Math.min(0.24, Math.max(0.08, donor.crop - 0.25));
-        donor.crop = Math.max(0.15, donor.crop - transfer * 0.75);
-        queen.crop = Math.min(1, queen.crop + transfer);
+      donor.task = 'trophallaxis';
+      donor.partnerId = queen.id;
+      donor.stateTimer = 1.6;
+      donor.targetX = queen.x;
+      donor.targetY = queen.y;
+      donor.vx = 0;
+      donor.vy = 0;
+      donor.mandibleOpen = 0.75;
+      donor.logMessage = 'Feeding the Royal Queen via mouth-to-mouth trophallaxis.';
 
-        onExchange({
-          x: (donor.x + queen.x) * 0.5,
-          y: (donor.y + queen.y) * 0.5,
-          z: (donor.z + queen.z) * 0.5,
-          vx: 0,
-          vy: -1.5,
-          vz: 0,
-          life: 0,
-          maxLife: 0.7,
-          color: 0xf59e0b,
-          size: 0.24,
-          kind: 'nectar',
-        });
-        break;
-      }
-    }
+      const transfer = Math.min(0.24, Math.max(0.08, donor.crop - 0.25));
+      donor.crop = Math.max(0.15, donor.crop - transfer * 0.75);
+      queen.crop = Math.min(1, queen.crop + transfer);
+
+      onExchange({
+        x: (donor.x + queen.x) * 0.5,
+        y: (donor.y + queen.y) * 0.5,
+        z: (donor.z + queen.z) * 0.5,
+        vx: 0,
+        vy: -1.5,
+        vz: 0,
+        life: 0,
+        maxLife: 0.7,
+        color: 0xf59e0b,
+        size: 0.24,
+        kind: 'nectar',
+      });
+      return true;
+    });
   }
 
+  const minPairD2 = 1.2 * 1.2;
   for (let k = 0; k < 6; k++) {
     const a = ants[(startIdx + k) % n];
     if (!a) continue;
@@ -670,58 +672,54 @@ export function checkTrophallaxisEncounters(
       continue;
     }
 
-    for (let j = 0; j < n; j++) {
-      const b = ants[j];
-      if (b.id === a.id || b.task === 'trophallaxis') continue;
-      if (b.crop > 0.42 && b.caste !== 'queen') continue;
-      if (b.caste === 'queen' && b.crop > 0.85) continue;
+    spatialHash.forEachInRadius(a.x, a.y, 4.5, (b, _dx, _dy, d2) => {
+      if (d2 <= minPairD2 || b.id === a.id || b.task === 'trophallaxis') return false;
+      if (b.crop > 0.42 && b.caste !== 'queen') return false;
+      if (b.caste === 'queen' && b.crop > 0.85) return false;
 
-      const d = dist(a.x, a.y, b.x, b.y);
-      if (d < 4.5 && d > 1.2) {
-        a.task = 'trophallaxis';
-        a.partnerId = b.id;
-        a.stateTimer = 1.6;
-        a.targetX = b.x;
-        a.targetY = b.y;
-        a.vx = 0;
-        a.vy = 0;
-        a.mandibleOpen = 0.75;
-        a.logMessage =
-          b.caste === 'queen'
-            ? 'Feeding the Royal Queen via mouth-to-mouth trophallaxis.'
-            : `Sharing liquid crop nectar with nestmate #${b.id} via trophallaxis.`;
+      a.task = 'trophallaxis';
+      a.partnerId = b.id;
+      a.stateTimer = 1.6;
+      a.targetX = b.x;
+      a.targetY = b.y;
+      a.vx = 0;
+      a.vy = 0;
+      a.mandibleOpen = 0.75;
+      a.logMessage =
+        b.caste === 'queen'
+          ? 'Feeding the Royal Queen via mouth-to-mouth trophallaxis.'
+          : `Sharing liquid crop nectar with nestmate #${b.id} via trophallaxis.`;
 
-        if (b.caste !== 'queen') {
-          b.task = 'trophallaxis';
-          b.partnerId = a.id;
-          b.stateTimer = 1.6;
-          b.targetX = a.x;
-          b.targetY = a.y;
-          b.vx = 0;
-          b.vy = 0;
-          b.mandibleOpen = 0.75;
-          b.logMessage = `Receiving liquid honeydew via trophallaxis from Worker #${a.id}.`;
-        }
-
-        const avg = Math.min(1, (a.crop + b.crop) * 0.52);
-        a.crop = avg;
-        b.crop = Math.min(1, avg + 0.12);
-
-        onExchange({
-          x: (a.x + b.x) * 0.5,
-          y: (a.y + b.y) * 0.5,
-          z: (a.z + b.z) * 0.5,
-          vx: 0,
-          vy: -1.5,
-          vz: 0,
-          life: 0,
-          maxLife: 0.7,
-          color: 0xf59e0b,
-          size: 0.22,
-          kind: 'nectar',
-        });
-        break;
+      if (b.caste !== 'queen') {
+        b.task = 'trophallaxis';
+        b.partnerId = a.id;
+        b.stateTimer = 1.6;
+        b.targetX = a.x;
+        b.targetY = a.y;
+        b.vx = 0;
+        b.vy = 0;
+        b.mandibleOpen = 0.75;
+        b.logMessage = `Receiving liquid honeydew via trophallaxis from Worker #${a.id}.`;
       }
-    }
+
+      const avg = Math.min(1, (a.crop + b.crop) * 0.52);
+      a.crop = avg;
+      b.crop = Math.min(1, avg + 0.12);
+
+      onExchange({
+        x: (a.x + b.x) * 0.5,
+        y: (a.y + b.y) * 0.5,
+        z: (a.z + b.z) * 0.5,
+        vx: 0,
+        vy: -1.5,
+        vz: 0,
+        life: 0,
+        maxLife: 0.7,
+        color: 0xf59e0b,
+        size: 0.22,
+        kind: 'nectar',
+      });
+      return true;
+    });
   }
 }
