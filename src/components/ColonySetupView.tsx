@@ -212,7 +212,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                 Soil Substrate
               </span>
               <div
-                role="tablist"
+                role="radiogroup"
                 aria-label="Soil substrate"
                 className="grid grid-cols-3 p-1 rounded-lg bg-obsidian-950/80 border border-white/10 gap-1"
               >
@@ -221,9 +221,9 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                   return (
                     <button
                       key={sub.id}
-                      role="tab"
+                      role="radio"
                       type="button"
-                      aria-selected={active}
+                      aria-checked={active}
                       onClick={() => handleSubstrateSelect(sub.id)}
                       className={`px-2 py-1.5 rounded-md text-[12px] font-label transition-colors ${
                         active

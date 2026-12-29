@@ -688,6 +688,191 @@ function buildQuartzRockModel() {
 }
 
 // ---------------------------------------------------------------------------
+// Sculpted Brood Models (Curled Segmented Larva & Matte Silk Pupal Cocoon)
+// ---------------------------------------------------------------------------
+
+function buildBroodLarvaModel() {
+  // C-shaped curled grub with 9 plump annulated segments tapering at head/tail
+  const pts = [
+    new THREE.Vector3(-0.11, 0.04, 0.03),
+    new THREE.Vector3(-0.08, -0.04, 0.01),
+    new THREE.Vector3(0.0, -0.07, 0.0),
+    new THREE.Vector3(0.085, -0.035, -0.01),
+    new THREE.Vector3(0.115, 0.045, -0.02),
+  ];
+  const geo = buildTaperedTube(
+    pts,
+    (t) => {
+      const envelope = Math.sin(Math.pow(t, 0.85) * Math.PI);
+      const segRipple = 1.0 + Math.sin(t * Math.PI * 16) * 0.11;
+      return (0.028 + 0.048 * envelope) * segRipple;
+    },
+    20,
+    8,
+    true
+  );
+  return tagGeometry(
+    geo,
+    (x, y, _z, _nx, ny) => {
+      const segShade = 0.94 + Math.sin(x * 52) * 0.05;
+      const dorsal = 0.88 + Math.max(0, ny) * 0.14;
+      const belly = y < -0.03 ? 0.92 : 1.0;
+      return [
+        Math.min(1, 0.96 * dorsal * segShade * belly),
+        Math.min(1, 0.91 * dorsal * segShade * belly),
+        Math.min(1, 0.78 * dorsal * segShade * belly),
+      ];
+    },
+    () => [0, 0, 0, 0]
+  );
+}
+
+function buildBroodPupaModel() {
+  // Elongated matte silk cocoon with subtle woven ridges and dark meconium tip
+  const geo = sculptedSphere(0.14, 0.072, 0.072, 16, 12, (v) => {
+    const weave = Math.sin(v.x * 18 + Math.atan2(v.z, v.y) * 4) * 0.028;
+    const taper = 1.0 - Math.pow(Math.abs(v.x), 3.0) * 0.18;
+    v.y *= taper * (1.0 + weave);
+    v.z *= taper * (1.0 + weave);
+  });
+  return tagGeometry(
+    geo,
+    (x, _y, _z, _nx, ny) => {
+      const meconium = x < -0.095 ? 0.58 : 1.0;
+      const silk = (0.84 + Math.max(0, ny) * 0.14) * meconium;
+      return [silk * 0.92, silk * 0.81, silk * 0.63];
+    },
+    () => [0, 0, 0, 0]
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Sculpted Food Drop Models (Botanical Seed, Protein Morsel, Leaf Cutting)
+// ---------------------------------------------------------------------------
+
+function buildFoodSeedModel() {
+  // Tapered botanical achene/seed with longitudinal hull ribs and pointed hilum
+  const geo = sculptedSphere(0.23, 0.115, 0.145, 16, 12, (v) => {
+    const angle = Math.atan2(v.z, v.y);
+    const ribs = Math.sin(angle * 7) * 0.065 * (1.0 - v.x * v.x);
+    // Pointed apical tip (+X), fuller rounded base (-X)
+    const tipTaper = v.x > 0 ? 1.0 - v.x * 0.48 : 1.0 - Math.abs(v.x) * 0.12;
+    v.y *= tipTaper * (1.0 + ribs);
+    v.z *= tipTaper * (1.0 + ribs);
+  });
+  return tagGeometry(
+    geo,
+    (x, y, z, _nx, ny) => {
+      const angle = Math.atan2(z, y);
+      const stripe = 0.84 + 0.16 * Math.cos(angle * 7);
+      const tipLight = x > 0.1 ? 1.12 : 1.0;
+      const shade = (0.76 + Math.max(0, ny) * 0.24) * stripe * tipLight;
+      return [
+        Math.min(1, shade * 0.94),
+        Math.min(1, shade * 0.72),
+        Math.min(1, shade * 0.34),
+      ];
+    },
+    () => [0, 0, 0, 0]
+  );
+}
+
+function buildFoodProteinModel() {
+  // Organic multi-lobed insect protein morsel
+  const parts = [];
+  const mainLobe = sculptedSphere(0.19, 0.135, 0.155, 14, 10, (v) => {
+    const bump =
+      Math.sin(v.x * 5.2 + v.z * 4.7) * 0.12 + Math.cos(v.y * 6.1 - v.x * 3.8) * 0.09;
+    v.multiplyScalar(1.0 + bump);
+    if (v.y < -0.45) v.y = -0.45 + (v.y + 0.45) * 0.4;
+  });
+  parts.push(
+    tagGeometry(
+      mainLobe,
+      (x, y, _z, _nx, ny) => {
+        const marb = 0.9 + Math.sin(x * 22 + y * 18) * 0.08;
+        const shade = (0.76 + Math.max(0, ny) * 0.22) * marb;
+        return [shade * 0.92, shade * 0.52, shade * 0.46];
+      },
+      () => [0, 0, 0, 0]
+    )
+  );
+
+  const sideLobe = sculptedSphere(0.11, 0.095, 0.105, 10, 8, (v) => {
+    v.multiplyScalar(1.0 + Math.sin(v.x * 4 + v.y * 5) * 0.1);
+  });
+  sideLobe.translate(0.11, -0.02, 0.075);
+  parts.push(
+    tagGeometry(
+      sideLobe,
+      (_x, _y, _z, _nx, ny) => {
+        const shade = 0.74 + Math.max(0, ny) * 0.22;
+        return [shade * 0.86, shade * 0.46, shade * 0.42];
+      },
+      () => [0, 0, 0, 0]
+    )
+  );
+  return mergeTagged(parts);
+}
+
+function buildFoodLeafModel() {
+  // Gently curled serrated leaf cutting with central midrib
+  const segU = 10;
+  const segV = 6;
+  const verts = [];
+  const indices = [];
+
+  for (let iu = 0; iu <= segU; iu++) {
+    const u = iu / segU; // 0..1 along leaf length
+    const lx = (u - 0.5) * 0.62;
+    const widthEnv = Math.sin(Math.pow(u, 0.85) * Math.PI);
+    const serration = 1.0 + Math.sin(u * Math.PI * 10) * 0.12;
+    const halfW = (0.04 + 0.2 * widthEnv) * serration;
+    const archY = Math.sin(u * Math.PI) * 0.065 - u * 0.02;
+
+    for (let iv = 0; iv <= segV; iv++) {
+      const v = (iv / segV) * 2 - 1; // -1..+1 across leaf width
+      const lz = v * halfW;
+      // Subtle trough along central midrib + upward edge curl
+      const curlY = Math.abs(v) * 0.032 + v * v * 0.025;
+      verts.push(lx, archY + curlY, lz);
+    }
+  }
+
+  const stride = segV + 1;
+  for (let iu = 0; iu < segU; iu++) {
+    for (let iv = 0; iv < segV; iv++) {
+      const a = iu * stride + iv;
+      const b = (iu + 1) * stride + iv;
+      const c = (iu + 1) * stride + (iv + 1);
+      const d = iu * stride + (iv + 1);
+      indices.push(a, b, d, b, c, d);
+      // Backface for clean double-sided visibility from any orbit angle
+      indices.push(a, d, b, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  return tagGeometry(
+    geo,
+    (x, _y, z) => {
+      const midrib = Math.exp(-z * z * 420) * 0.16;
+      const vein = Math.sin(x * 38 + Math.abs(z) * 24) * 0.04;
+      return [
+        THREE.MathUtils.clamp(0.24 + midrib + vein, 0.1, 0.9),
+        THREE.MathUtils.clamp(0.72 + midrib * 0.8 + vein, 0.2, 0.95),
+        THREE.MathUtils.clamp(0.28 + midrib * 0.4 + vein, 0.1, 0.8),
+      ];
+    },
+    () => [0, 0, 0, 0]
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Minimal Spec-Compliant Binary glTF 2.0 (.glb) Writer (Zero DOM Dependency)
 // ---------------------------------------------------------------------------
 
@@ -852,3 +1037,8 @@ writeGLB(buildAntModel('queen'), path.join(OUT_DIR, 'ant_queen.glb'), 'AntQueen'
 writeGLB(buildFernFrondModel(), path.join(OUT_DIR, 'fern_frond.glb'), 'FernFrond');
 writeGLB(buildDriftwoodModel(), path.join(OUT_DIR, 'driftwood.glb'), 'DriftwoodBranch');
 writeGLB(buildQuartzRockModel(), path.join(OUT_DIR, 'quartz_rock.glb'), 'QuartzRock');
+writeGLB(buildBroodLarvaModel(), path.join(OUT_DIR, 'brood_larva.glb'), 'BroodLarva');
+writeGLB(buildBroodPupaModel(), path.join(OUT_DIR, 'brood_pupa.glb'), 'BroodPupa');
+writeGLB(buildFoodSeedModel(), path.join(OUT_DIR, 'food_seed.glb'), 'FoodSeed');
+writeGLB(buildFoodProteinModel(), path.join(OUT_DIR, 'food_protein.glb'), 'FoodProtein');
+writeGLB(buildFoodLeafModel(), path.join(OUT_DIR, 'food_leaf.glb'), 'FoodLeaf');

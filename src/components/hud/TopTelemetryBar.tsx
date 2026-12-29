@@ -22,7 +22,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
     snapshot.healthStatus === 'Thriving'
       ? 'bg-emerald-400'
       : snapshot.healthStatus === 'Alert'
-        ? 'bg-rose-400 animate-pulse'
+        ? 'bg-rose-400 motion-safe:animate-pulse'
         : 'bg-amber-400';
 
   return (
@@ -88,7 +88,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
       {/* Right: Speed Selector + Navigation */}
       <div className="flex items-center gap-2 shrink-0">
         <div
-          role="tablist"
+          role="radiogroup"
           aria-label="Simulation speed"
           className="inline-flex items-center p-0.5 rounded-md bg-obsidian-950/80 border border-white/10 gap-0.5"
         >
@@ -97,9 +97,10 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             return (
               <button
                 key={spd}
-                role="tab"
+                role="radio"
                 type="button"
-                aria-selected={active}
+                aria-checked={active}
+                title={spd === 0 ? 'Pause simulation (Space)' : `Set speed to ${spd}x`}
                 onClick={() => onChangeSpeed(spd)}
                 className={`px-2 py-1 rounded text-[11px] font-mono tabular-nums transition-colors ${
                   active

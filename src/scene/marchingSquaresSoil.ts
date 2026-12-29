@@ -257,6 +257,7 @@ export function buildSurfaceTerrainGeometry(engine: AntColonyEngine): THREE.Buff
   const zMax = WORLD_D * 0.455;
 
   const verts: number[] = [];
+  const uvs: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
@@ -278,6 +279,7 @@ export function buildSurfaceTerrainGeometry(engine: AntColonyEngine): THREE.Buff
 
       const wy = (0.5 - sy / GRID_H) * WORLD_H + microHill - funnelDip;
       verts.push(wx, wy, wz);
+      uvs.push((ix / segX) * 5.2, vz * 1.4);
 
       // Blend organic topsoil with subtle mossy patches near flanks
       const mossPatch = Math.max(0, Math.sin(gx * 0.09 + 0.8) * Math.cos(vz * 3.1)) * 0.42;
@@ -305,6 +307,7 @@ export function buildSurfaceTerrainGeometry(engine: AntColonyEngine): THREE.Buff
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
