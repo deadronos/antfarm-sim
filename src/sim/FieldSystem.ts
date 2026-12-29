@@ -207,46 +207,175 @@ export class FieldSystem {
     this.moistureDirty = true;
   }
 
-  /** True 2D diffusion + evaporation on pheromone channels + downward moisture percolation */
-  public stepPheromonesAndMoisture(): void {
-    this.diffuseAndDecay(this.foodPheromone, 0.08, 0.985);
-    this.diffuseAndDecay(this.homePheromone, 0.05, 0.99);
-    this.diffuseAndDecay(this.alarmPheromone, 0.16, 0.94);
-    this.diffuseAndDecay(this.broodPheromone, 0.06, 0.988);
+  /**
+   * Cavity-aware 2D pheromone diffusion + decay (confined to air & wall-adjacent cells, soil < 0.55)
+   * and soil-only moisture percolation (soil >= 0.5) with lateral/diagonal routing around air cavities
+   * and accelerated evaporation along exposed tunnel and surface walls.
+   */
+  public stepPheromonesAndMoisture(terrain: TerrainGrid, substrateId: SubstrateId): void {
+    const soil = terrain.soil;
+    this.diffuseAndDecay(this.foodPheromone, soil, 0.08, 0.985);
+    this.diffuseAndDecay(this.homePheromone, soil, 0.05, 0.99);
+    this.diffuseAndDecay(this.alarmPheromone, soil, 0.16, 0.94);
+    this.diffuseAndDecay(this.broodPheromone, soil, 0.06, 0.988);
 
+    const sub = SUBSTRATE_MAP[substrateId];
+    const evapBase = sub.evaporationRate;
+    const minY = Math.max(2, SURFACE_BASE_Y - 6);
     let moistChanged = false;
-    for (let y = GRID_H - 3; y >= SURFACE_BASE_Y; y--) {
+
+    // 1. Soil-only downward percolation; route diagonally/laterally around air cavities
+    for (let y = GRID_H - 3; y >= minY; y--) {
       const row = y * GRID_W;
       const aboveRow = (y - 1) * GRID_W;
       for (let x = 2; x < GRID_W - 2; x++) {
-        const idx = row + x;
-        const above = this.moisture[aboveRow + x];
-        const curr = this.moisture[idx];
-        if (above > curr + 0.015) {
-          const transfer = (above - curr) * 0.06;
-          this.moisture[idx] = clamp(curr + transfer, 0.1, 0.98);
-          this.moisture[aboveRow + x] = clamp(above - transfer * 0.7, 0.1, 0.98);
-          moistChanged = true;
+        const aboveIdx = aboveRow + x;
+        if (soil[aboveIdx] < 0.5) continue;
+
+        let above = this.moisture[aboveIdx];
+        const belowIdx = row + x;
+
+        if (soil[belowIdx] >= 0.5) {
+          // Direct downward percolation through contiguous solid soil
+          const curr = this.moisture[belowIdx];
+          if (above > curr + 0.015) {
+            const transfer = (above - curr) * 0.06;
+            this.moisture[belowIdx] = clamp(curr + transfer, 0.1, 0.98);
+            above = clamp(above - transfer * 0.7, 0.1, 0.98);
+            this.moisture[aboveIdx] = above;
+            moistChanged = true;
+          }
+        } else {
+          // Blocked by air cavity directly below: route diagonally or laterally into flanking solid soil
+          const dlIdx = row + x - 1;
+          const drIdx = row + x + 1;
+          let routed = false;
+
+          if (soil[dlIdx] >= 0.5 && above > this.moisture[dlIdx] + 0.015) {
+            const transfer = (above - this.moisture[dlIdx]) * 0.035;
+            this.moisture[dlIdx] = clamp(this.moisture[dlIdx] + transfer, 0.1, 0.98);
+            above = clamp(above - transfer * 0.7, 0.1, 0.98);
+            this.moisture[aboveIdx] = above;
+            moistChanged = true;
+            routed = true;
+          }
+          if (soil[drIdx] >= 0.5 && above > this.moisture[drIdx] + 0.015) {
+            const transfer = (above - this.moisture[drIdx]) * 0.035;
+            this.moisture[drIdx] = clamp(this.moisture[drIdx] + transfer, 0.1, 0.98);
+            above = clamp(above - transfer * 0.7, 0.1, 0.98);
+            this.moisture[aboveIdx] = above;
+            moistChanged = true;
+            routed = true;
+          }
+
+          if (!routed) {
+            const llIdx = aboveRow + x - 1;
+            const lrIdx = aboveRow + x + 1;
+            if (soil[llIdx] >= 0.5 && above > this.moisture[llIdx] + 0.015) {
+              const transfer = (above - this.moisture[llIdx]) * 0.025;
+              this.moisture[llIdx] = clamp(this.moisture[llIdx] + transfer, 0.1, 0.98);
+              above = clamp(above - transfer * 0.7, 0.1, 0.98);
+              this.moisture[aboveIdx] = above;
+              moistChanged = true;
+            }
+            if (soil[lrIdx] >= 0.5 && above > this.moisture[lrIdx] + 0.015) {
+              const transfer = (above - this.moisture[lrIdx]) * 0.025;
+              this.moisture[lrIdx] = clamp(this.moisture[lrIdx] + transfer, 0.1, 0.98);
+              above = clamp(above - transfer * 0.7, 0.1, 0.98);
+              this.moisture[aboveIdx] = above;
+              moistChanged = true;
+            }
+          }
         }
       }
     }
+
+    // 2. Faster evaporation along exposed surface topsoil and subterranean tunnel/chamber walls
+    for (let y = minY; y < GRID_H - 2; y++) {
+      const row = y * GRID_W;
+      for (let x = 2; x < GRID_W - 2; x++) {
+        const idx = row + x;
+        const curr = this.moisture[idx];
+        if (soil[idx] >= 0.5) {
+          const exposedAbove = soil[idx - GRID_W] < 0.5;
+          const exposedSideOrBelow =
+            soil[idx - 1] < 0.5 || soil[idx + 1] < 0.5 || soil[idx + GRID_W] < 0.5;
+          if (exposedAbove || exposedSideOrBelow) {
+            const isSurfaceTop = exposedAbove && y <= terrain.surfaceY[x] + 2.0;
+            const loss = evapBase * (isSurfaceTop ? 0.14 : 0.08);
+            const next = Math.max(0.1, curr - loss);
+            if (next !== curr) {
+              this.moisture[idx] = next;
+              moistChanged = true;
+            }
+          }
+        } else if (curr > 0.1) {
+          // Open air cavities dry faster than sealed soil
+          const next = Math.max(0.1, curr - evapBase * 0.12);
+          if (next !== curr) {
+            this.moisture[idx] = next;
+            moistChanged = true;
+          }
+        }
+      }
+    }
+
     if (moistChanged) {
       this.moistureDirty = true;
     }
   }
 
-  private diffuseAndDecay(field: Float32Array, diffuseRate: number, decay: number): void {
+  /**
+   * Cavity-aware 2D diffusion with Neumann zero-flux boundaries against solid soil/rock walls.
+   * Only open cavities and wall-adjacent cells (soil < 0.55) exchange scent; solid soil cells
+   * never receive or transmit diffused pheromone and decay any residual value.
+   */
+  private diffuseAndDecay(
+    field: Float32Array,
+    soil: Float32Array,
+    diffuseRate: number,
+    decay: number
+  ): void {
     const scratch = this.scratchField;
-    const keep = 1 - diffuseRate;
+    scratch.fill(0);
     const neighborW = diffuseRate * 0.25;
+    const wallThreshold = 0.55;
 
     for (let y = 1; y < GRID_H - 1; y++) {
       const row = y * GRID_W;
       for (let x = 1; x < GRID_W - 1; x++) {
         const i = row + x;
         const v = field[i];
-        const sum = field[i - 1] + field[i + 1] + field[i - GRID_W] + field[i + GRID_W];
-        const next = (v * keep + sum * neighborW) * decay;
+        if (soil[i] >= wallThreshold) {
+          if (v > 0) {
+            const next = v * decay * 0.85;
+            scratch[i] = next < 0.005 ? 0 : next;
+          }
+          continue;
+        }
+
+        let openSum = 0;
+        let openCount = 0;
+
+        if (soil[i - 1] < wallThreshold) {
+          openSum += field[i - 1];
+          openCount++;
+        }
+        if (soil[i + 1] < wallThreshold) {
+          openSum += field[i + 1];
+          openCount++;
+        }
+        if (soil[i - GRID_W] < wallThreshold) {
+          openSum += field[i - GRID_W];
+          openCount++;
+        }
+        if (soil[i + GRID_W] < wallThreshold) {
+          openSum += field[i + GRID_W];
+          openCount++;
+        }
+
+        const diffused = v + (openSum - openCount * v) * neighborW;
+        const next = diffused * decay;
         scratch[i] = next < 0.005 ? 0 : next;
       }
     }

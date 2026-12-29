@@ -19,11 +19,48 @@ export interface LocomotionContext {
   onAssignWorkerTask: (ant: AntEntity) => void;
 }
 
-/** Smooth hysteresis roll interpolation so vertical-climbing ants never snap-flip 180° */
-export function updateSmoothRenderFlip(ant: AntEntity, dt: number): void {
-  const cosA = Math.cos(ant.angle);
-  const targetFlip = cosA < -0.25 ? -1 : cosA > 0.25 ? 1 : ant.renderFlip >= 0 ? 1 : -1;
+const gradScratch = { gx: 0, gy: 0 };
+
+/**
+ * Smooth hysteresis roll & soil-normal surface alignment so ants walking on floors,
+ * sloped tunnel walls, domed ceilings, or clinging to the back wall orient naturally
+ * without 180° flip snaps.
+ */
+export function updateSmoothRenderFlip(ant: AntEntity, dt: number, terrain?: TerrainGrid): void {
+  let soilSideDot = Math.cos(ant.angle);
+
+  if (terrain) {
+    const surfY = terrain.getSurfaceY(ant.x);
+    if (ant.y <= surfY + 0.35) {
+      // Surface contour outward normal pointing skyward (-Y in grid)
+      const dy = terrain.getSurfaceY(ant.x + 1) - terrain.getSurfaceY(ant.x - 1);
+      const len = Math.hypot(dy, 2);
+      const sx = -dy / len; // unit vector into soil (downward)
+      const sy = 2 / len;
+      const targetNormal = Math.atan2(-sy, -sx);
+      ant.surfaceNormalAngle = turnToward(ant.surfaceNormalAngle, targetNormal, 6.5 * dt);
+      soilSideDot = sx * -Math.sin(ant.angle) + sy * Math.cos(ant.angle);
+    } else {
+      const gradMag = terrain.sampleSoilGradientOut(ant.x, ant.y, gradScratch, 1.25);
+      if (gradMag > 0.05) {
+        const sx = gradScratch.gx / gradMag;
+        const sy = gradScratch.gy / gradMag;
+        const targetNormal = Math.atan2(-sy, -sx);
+        ant.surfaceNormalAngle = turnToward(ant.surfaceNormalAngle, targetNormal, 6.5 * dt);
+        soilSideDot = sx * -Math.sin(ant.angle) + sy * Math.cos(ant.angle);
+      }
+    }
+  }
+
+  const targetFlip =
+    soilSideDot < -0.22 ? -1 : soilSideDot > 0.22 ? 1 : ant.renderFlip >= 0 ? 1 : -1;
   ant.renderFlip += (targetFlip - ant.renderFlip) * Math.min(1, dt * 6.5);
+
+  const flipT = (ant.renderFlip + 1) * 0.5;
+  const surfaceRoll = (1 - flipT) * (Math.PI - 0.35) + flipT * 0.35;
+  const backWallBlend = clamp((-ant.z - 0.44) / 0.12, 0, 1);
+  const targetWallRoll = surfaceRoll + (Math.PI * 0.5 - surfaceRoll) * backWallBlend;
+  ant.wallRoll += (targetWallRoll - ant.wallRoll) * Math.min(1, dt * 8.0);
 }
 
 /**
@@ -258,7 +295,7 @@ export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionCon
     }
   }
 
-  updateSmoothRenderFlip(ant, dt);
+  updateSmoothRenderFlip(ant, dt, ctx.terrain);
 }
 
 function stepSurfaceLocomotion(
@@ -306,7 +343,7 @@ function stepSurfaceLocomotion(
       ant.y = ny;
       ant.legPhase += movedDist * 3.1;
       ant.speedNorm = 1.0;
-      updateSmoothRenderFlip(ant, dt);
+      updateSmoothRenderFlip(ant, dt, ctx.terrain);
       return;
     }
   }
@@ -337,5 +374,5 @@ function stepSurfaceLocomotion(
     ant.legPhase += movedDist * 3.1;
     ant.speedNorm = 1.0;
   }
-  updateSmoothRenderFlip(ant, dt);
+  updateSmoothRenderFlip(ant, dt, ctx.terrain);
 }

@@ -283,16 +283,11 @@ export class AntInstancedRenderer {
       const bob = Math.sin(ant.legPhase * 2) * 0.008 * ant.speedNorm;
 
       // Orient ant smoothly along movement vector using ZYX order:
-      // 1) local spine roll around +X:
-      //    - on floor/shelf: legs planted downward (0.35 right / PI-0.35 left)
-      //    - clinging to back earthen wall (z < -0.46): smoothly rolls to PI/2 so all 6 legs plant flat onto -Z back wall!
+      // 1) local spine roll around +X driven by smooth soil-normal wallRoll:
+      //    - blends naturally onto floors, sloped tunnel walls, domed ceilings, and -Z back-wall clinging
       // 2) world Z heading rotation so head ALWAYS points strictly along movement direction!
       this.dummy.position.set(wp.x, wp.y + bob, wp.z);
-      const flipT = (ant.renderFlip + 1) * 0.5; // 0 = facing left, 1 = facing right
-      const floorRoll = (1 - flipT) * (Math.PI - 0.35) + flipT * 0.35;
-      const backWallBlend = THREE.MathUtils.clamp((-ant.z - 0.44) / 0.12, 0, 1);
-      const rollX = THREE.MathUtils.lerp(floorRoll, Math.PI * 0.5, backWallBlend);
-      this.dummy.rotation.set(rollX, 0, worldAngle, 'ZYX');
+      this.dummy.rotation.set(ant.wallRoll, 0, worldAngle, 'ZYX');
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       batch.mesh.setMatrixAt(idx, this.dummy.matrix);
