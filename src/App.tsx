@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { SimulationHudView } from './components/SimulationHudView';
 import { AntColonyEngine } from './sim/AntColonyEngine';
 import { ColonyConfig, ColonySnapshot, SimSpeed, ViewScreen } from './sim/types';
@@ -28,11 +28,7 @@ export const App: React.FC = () => {
   const [config, setConfig] = useState<ColonyConfig>(DEFAULT_CONFIG);
   const [speed, setSpeed] = useState<SimSpeed>(1);
 
-  const engineRef = useRef<AntColonyEngine | null>(null);
-  if (!engineRef.current) {
-    engineRef.current = new AntColonyEngine(DEFAULT_CONFIG, true);
-  }
-  const engine = engineRef.current;
+  const [engine] = useState<AntColonyEngine>(() => new AntColonyEngine(DEFAULT_CONFIG, true));
 
   const [snapshot, setSnapshot] = useState<ColonySnapshot>(() => engine.getSnapshot());
 

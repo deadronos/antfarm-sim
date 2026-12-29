@@ -87,20 +87,22 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
     onInteract,
     onExitFollow,
   });
-  propsRef.current = {
-    engine,
-    speed,
-    activeTool,
-    digBrush,
-    foodKind,
-    overlayMode,
-    redLightMode,
-    showChamberLabels,
-    cameraPreset,
-    previewMode,
-    onInteract,
-    onExitFollow,
-  };
+  useEffect(() => {
+    propsRef.current = {
+      engine,
+      speed,
+      activeTool,
+      digBrush,
+      foodKind,
+      overlayMode,
+      redLightMode,
+      showChamberLabels,
+      cameraPreset,
+      previewMode,
+      onInteract,
+      onExitFollow,
+    };
+  });
 
   // Smooth camera transition targets
   const camGoalPos = useRef<THREE.Vector3 | null>(null);
