@@ -6,11 +6,21 @@ export const WORLD_W = 16.0;
 export const WORLD_H = 10.6;
 export const WORLD_D = 3.0;
 
+export function gridToWorldOut(
+  gx: number,
+  gy: number,
+  gz: number,
+  out: THREE.Vector3
+): THREE.Vector3 {
+  return out.set(
+    (gx / GRID_W - 0.5) * WORLD_W,
+    (0.5 - gy / GRID_H) * WORLD_H,
+    gz * (WORLD_D * 0.72)
+  );
+}
+
 export function gridToWorld(gx: number, gy: number, gz = 0): THREE.Vector3 {
-  const wx = (gx / GRID_W - 0.5) * WORLD_W;
-  const wy = (0.5 - gy / GRID_H) * WORLD_H;
-  const wz = gz * (WORLD_D * 0.72);
-  return new THREE.Vector3(wx, wy, wz);
+  return gridToWorldOut(gx, gy, gz, new THREE.Vector3());
 }
 
 export function worldToGrid(wx: number, wy: number): { gx: number; gy: number } {
@@ -319,6 +329,10 @@ export class SoilTexturePainter {
   private bumpCtx: CanvasRenderingContext2D;
   private backCtx: CanvasRenderingContext2D;
 
+  private frontImg: ImageData;
+  private bumpImg: ImageData;
+  private backImg: ImageData;
+
   public readonly frontTexture: THREE.CanvasTexture;
   public readonly bumpTexture: THREE.CanvasTexture;
   public readonly backTexture: THREE.CanvasTexture;
@@ -326,6 +340,12 @@ export class SoilTexturePainter {
   private grainA: Float32Array;
   private grainB: Float32Array;
   private rootMask: Float32Array;
+
+  // Pre-baked static pebble mask/shading per terrain reset
+  private cachedPebblesRef: AntColonyEngine['pebbles'] | null = null;
+  private pebbleBlend: Float32Array;
+  private pebbleShade: Float32Array;
+  private pebbleBump: Float32Array;
 
   constructor() {
     this.frontCanvas = document.createElement('canvas');
@@ -342,6 +362,11 @@ export class SoilTexturePainter {
     this.backCanvas.width = this.texW;
     this.backCanvas.height = this.texH;
     this.backCtx = this.backCanvas.getContext('2d')!;
+
+    // Pre-allocate and reuse ImageData buffers across repaints (~2.3 MB saved per paint)
+    this.frontImg = this.frontCtx.createImageData(this.texW, this.texH);
+    this.bumpImg = this.bumpCtx.createImageData(this.texW, this.texH);
+    this.backImg = this.backCtx.createImageData(this.texW, this.texH);
 
     this.frontTexture = new THREE.CanvasTexture(this.frontCanvas);
     this.frontTexture.colorSpace = THREE.SRGBColorSpace;
@@ -362,6 +387,10 @@ export class SoilTexturePainter {
     this.grainA = new Float32Array(pxCount);
     this.grainB = new Float32Array(pxCount);
     this.rootMask = new Float32Array(pxCount);
+    this.pebbleBlend = new Float32Array(pxCount);
+    this.pebbleShade = new Float32Array(pxCount);
+    this.pebbleShade.fill(1.0);
+    this.pebbleBump = new Float32Array(pxCount);
 
     for (let i = 0; i < pxCount; i++) {
       const s1 = Math.sin(i * 12.9898 + 0.13) * 43758.5453;
@@ -393,34 +422,64 @@ export class SoilTexturePainter {
     }
   }
 
+  private bakePebbles(pebbles: AntColonyEngine['pebbles']): void {
+    this.cachedPebblesRef = pebbles;
+    this.pebbleBlend.fill(0);
+    this.pebbleShade.fill(1.0);
+    this.pebbleBump.fill(0);
+
+    for (let pi = 0; pi < pebbles.length; pi++) {
+      const p = pebbles[pi];
+      const ca = Math.cos(-p.angle);
+      const sa = Math.sin(-p.angle);
+      // Halo extends to dist2 < 1.32 -> radius multiplier ~1.15
+      const maxR = Math.max(p.rx, p.ry) * 1.16 + 0.6;
+      const txMin = Math.max(0, Math.floor((p.x - maxR) * 3));
+      const txMax = Math.min(this.texW - 1, Math.ceil((p.x + maxR) * 3));
+      const tyMin = Math.max(0, Math.floor((p.y - maxR) * 3));
+      const tyMax = Math.min(this.texH - 1, Math.ceil((p.y + maxR) * 3));
+
+      for (let ty = tyMin; ty <= tyMax; ty++) {
+        const ddy = ty / 3 - p.y;
+        const rowOff = ty * this.texW;
+        for (let tx = txMin; tx <= txMax; tx++) {
+          const pIdx = rowOff + tx;
+          if (this.pebbleBlend[pIdx] > 0) continue; // first matching pebble wins
+          const ddx = tx / 3 - p.x;
+          const lx = (ddx * ca - ddy * sa) / p.rx;
+          const ly = (ddx * sa + ddy * ca) / p.ry;
+          const dist2 = lx * lx + ly * ly;
+          if (dist2 <= 1.0) {
+            const edgeShade = 1.0 - Math.pow(dist2, 1.8) * 0.35;
+            const lightBias = 0.92 - ly * 0.16 - lx * 0.08;
+            const blend = dist2 > 0.78 ? (1.0 - dist2) / 0.22 : 1.0;
+            this.pebbleBlend[pIdx] = blend;
+            this.pebbleShade[pIdx] = p.shade * edgeShade * lightBias;
+            this.pebbleBump[pIdx] = blend * edgeShade;
+          } else if (dist2 < 1.32) {
+            this.pebbleShade[pIdx] *= 1.0 - (1.32 - dist2) * 0.55;
+          }
+        }
+      }
+    }
+  }
+
   public paint(engine: AntColonyEngine): void {
     const sub = SUBSTRATE_MAP[engine.substrateId];
     const strata = sub.strataColors.map(hexToRgb);
     const cavityRgb = hexToRgb(sub.cavityColor);
     const pebbleRgb = hexToRgb(sub.pebbleColor);
 
-    const fImg = this.frontCtx.createImageData(this.texW, this.texH);
-    const mImg = this.bumpCtx.createImageData(this.texW, this.texH);
-    const bImg = this.backCtx.createImageData(this.texW, this.texH);
-    const fd = fImg.data;
-    const md = mImg.data;
-    const bd = bImg.data;
+    if (this.cachedPebblesRef !== engine.pebbles) {
+      this.bakePebbles(engine.pebbles);
+    }
+
+    const fd = this.frontImg.data;
+    const md = this.bumpImg.data;
+    const bd = this.backImg.data;
 
     const soil = engine.soil;
     const moist = engine.moisture;
-    const pebbles = engine.pebbles;
-
-    // Precompute pebble trig once per paint for smooth high-res anti-aliased stones!
-    const pebData = pebbles.map((p) => ({
-      x: p.x,
-      y: p.y,
-      rx: p.rx,
-      ry: p.ry,
-      ca: Math.cos(-p.angle),
-      sa: Math.sin(-p.angle),
-      shade: p.shade,
-      maxR: Math.max(p.rx, p.ry) + 0.6,
-    }));
 
     // Bilinear sample helper for silky-smooth anti-aliased tunnel edges!
     const sampleDensity = (fx: number, fy: number) => {
@@ -479,37 +538,24 @@ export class SoilTexturePainter {
         let fg = baseRgb[1] * moistFactor + fineGrain + speck;
         let fb = baseRgb[2] * moistFactor + fineGrain + speck;
 
-        // Smooth sub-pixel analytical river stones (ZERO blocky pixels!)
+        // Pre-baked smooth sub-pixel analytical river stones (O(1) lookup per pixel)
+        const pBlend = this.pebbleBlend[pIdx];
         let isRock = false;
         let pebbleHighlight = 0;
-        for (let pi = 0; pi < pebData.length; pi++) {
-          const pb = pebData[pi];
-          const ddx = fx - pb.x;
-          const ddy = fy - pb.y;
-          if (Math.abs(ddx) > pb.maxR || Math.abs(ddy) > pb.maxR) continue;
-          const lx = (ddx * pb.ca - ddy * pb.sa) / pb.rx;
-          const ly = (ddx * pb.sa + ddy * pb.ca) / pb.ry;
-          const dist2 = lx * lx + ly * ly;
-          if (dist2 <= 1.0) {
-            isRock = true;
-            // Smooth 3D dome shading + warm earthy granite/pebble tone + dark soil rim
-            const edgeShade = 1.0 - Math.pow(dist2, 1.8) * 0.35;
-            const lightBias = 0.92 - ly * 0.16 - lx * 0.08;
-            const grainPeb = (this.grainA[pIdx] - 0.5) * 18;
-            const stoneMix = pb.shade * edgeShade * lightBias;
-            // Blend pebble color slightly with earth strata so it looks naturally embedded!
-            const sr = (pebbleRgb[0] * 0.68 + baseRgb[0] * 0.32) * stoneMix + grainPeb;
-            const sg = (pebbleRgb[1] * 0.66 + baseRgb[1] * 0.34) * stoneMix + grainPeb;
-            const sb = (pebbleRgb[2] * 0.62 + baseRgb[2] * 0.38) * stoneMix + grainPeb;
-            const blend = dist2 > 0.78 ? (1.0 - dist2) / 0.22 : 1.0;
-            fr = fr * (1 - blend) + sr * blend;
-            fg = fg * (1 - blend) + sg * blend;
-            fb = fb * (1 - blend) + sb * blend;
-            pebbleHighlight = blend * edgeShade;
-            break;
-          } else if (dist2 < 1.32) {
-            // Subtle dark soil-contact occlusion halo around embedded stone
-            const halo = 1.0 - (1.32 - dist2) * 0.55;
+        if (pBlend > 0) {
+          isRock = true;
+          const stoneMix = this.pebbleShade[pIdx];
+          const grainPeb = (this.grainA[pIdx] - 0.5) * 18;
+          const sr = (pebbleRgb[0] * 0.68 + baseRgb[0] * 0.32) * stoneMix + grainPeb;
+          const sg = (pebbleRgb[1] * 0.66 + baseRgb[1] * 0.34) * stoneMix + grainPeb;
+          const sb = (pebbleRgb[2] * 0.62 + baseRgb[2] * 0.38) * stoneMix + grainPeb;
+          fr = fr * (1 - pBlend) + sr * pBlend;
+          fg = fg * (1 - pBlend) + sg * pBlend;
+          fb = fb * (1 - pBlend) + sb * pBlend;
+          pebbleHighlight = this.pebbleBump[pIdx];
+        } else {
+          const halo = this.pebbleShade[pIdx];
+          if (halo < 1.0) {
             fr *= halo;
             fg *= halo;
             fb *= halo;
@@ -571,9 +617,9 @@ export class SoilTexturePainter {
       }
     }
 
-    this.frontCtx.putImageData(fImg, 0, 0);
-    this.bumpCtx.putImageData(mImg, 0, 0);
-    this.backCtx.putImageData(bImg, 0, 0);
+    this.frontCtx.putImageData(this.frontImg, 0, 0);
+    this.bumpCtx.putImageData(this.bumpImg, 0, 0);
+    this.backCtx.putImageData(this.backImg, 0, 0);
 
     this.frontTexture.needsUpdate = true;
     this.bumpTexture.needsUpdate = true;

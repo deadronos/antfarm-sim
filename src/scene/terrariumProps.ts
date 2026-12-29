@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { SURFACE_BASE_Y } from '../sim/config';
-import { gridToWorld, WORLD_D, WORLD_H, WORLD_W } from './marchingSquaresSoil';
+import { gridToWorldOut, WORLD_D, WORLD_H, WORLD_W } from './marchingSquaresSoil';
 
 export interface TerrariumEnclosure {
   group: THREE.Group;
@@ -254,10 +254,11 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
   group.add(decorGroup);
 
   let currentEngine = engine;
+  const surfacePosTmp = new THREE.Vector3();
   const surfaceProps: Array<{ object: THREE.Object3D; gx: number; gz: number; yOffset: number }> = [];
   const registerSurfaceProp = (object: THREE.Object3D, gx: number, gz: number, yOffset: number) => {
     const sy = currentEngine.surfaceY[gx] ?? SURFACE_BASE_Y;
-    const wp = gridToWorld(gx, sy, gz);
+    const wp = gridToWorldOut(gx, sy, gz, surfacePosTmp);
     object.position.set(wp.x, wp.y + yOffset, wp.z);
     surfaceProps.push({ object, gx, gz, yOffset });
   };
@@ -266,7 +267,7 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     for (let i = 0; i < surfaceProps.length; i++) {
       const p = surfaceProps[i];
       const sy = eng.surfaceY[p.gx] ?? SURFACE_BASE_Y;
-      const wp = gridToWorld(p.gx, sy, p.gz);
+      const wp = gridToWorldOut(p.gx, sy, p.gz, surfacePosTmp);
       p.object.position.set(wp.x, wp.y + p.yOffset, wp.z);
     }
   };

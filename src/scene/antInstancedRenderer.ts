@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
-import { gridToWorld } from './marchingSquaresSoil';
+import { gridToWorldOut } from './marchingSquaresSoil';
 
 const MAX_MINORS = 180;
 const MAX_MAJORS = 60;
@@ -41,6 +41,8 @@ export class AntInstancedRenderer {
   private carryLeafInst: THREE.InstancedMesh;
 
   private dummy = new THREE.Object3D();
+  private posTmp = new THREE.Vector3();
+  private selectedPosOut = new THREE.Vector3();
   private colorA = new THREE.Color();
   private colorB = new THREE.Color();
   private colorOut = new THREE.Color();
@@ -276,7 +278,7 @@ export class AntInstancedRenderer {
             ? spec.majorScale
             : spec.minorScale) * 0.92;
 
-      const wp = gridToWorld(ant.x, ant.y, ant.z);
+      const wp = gridToWorldOut(ant.x, ant.y, ant.z, this.posTmp);
       const worldAngle = -ant.angle; // invert Y for Three.js +Y up
       const bob = Math.sin(ant.legPhase * 2) * 0.008 * ant.speedNorm;
 
@@ -351,7 +353,7 @@ export class AntInstancedRenderer {
       }
 
       if (ant.id === engine.selectedAntId) {
-        selectedPos = wp.clone();
+        selectedPos = this.selectedPosOut.copy(wp);
         selectedScale = scale;
       }
     }
