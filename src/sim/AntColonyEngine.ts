@@ -68,6 +68,8 @@ export class AntColonyEngine {
 
   // Cached BFS distance fields for smooth tunnel & surface navigation
   private navDirty = true;
+  private navImmediate = false;
+  private navRebuildCooldown = 0;
   private distToSurface: Int16Array;
   private distToGranary: Int16Array;
   private distToNursery: Int16Array;
@@ -197,6 +199,8 @@ export class AntColonyEngine {
     this.surfaceDirty = true;
     this.terrainVersion++;
     this.navDirty = true;
+    this.navImmediate = false;
+    this.navRebuildCooldown = 0;
     this.rebuildNavFields();
   }
 
@@ -812,6 +816,7 @@ export class AntColonyEngine {
         : this.carveSmoothOval(clampedX, clampedY, radius, radius * 0.88, true);
 
     if (removed > 0) {
+      this.navImmediate = true;
       const sub = SUBSTRATE_MAP[this.substrateId];
       const particleCount = Math.min(28, Math.max(6, Math.floor(removed * 0.45)));
       for (let i = 0; i < particleCount; i++) {
@@ -1104,13 +1109,14 @@ export class AntColonyEngine {
     this.updateParticles(realDt);
     if (speed <= 0) return;
 
-    if (this.navDirty) {
-      this.rebuildNavFields();
-    }
-
     const dt = Math.max(0, Math.min(realDt, 0.045)) * speed;
     if (dt <= 0) return;
     this.elapsedSimSeconds += dt;
+
+    this.navRebuildCooldown = Math.max(0, this.navRebuildCooldown - dt);
+    if (this.navDirty && (this.navImmediate || this.navRebuildCooldown <= 0)) {
+      this.rebuildNavFields();
+    }
 
     // Advance circadian clock (1 real min at 1x ≈ 3.8 sim hours)
     this.timeOfDayHours += dt * 0.063;
@@ -1986,7 +1992,7 @@ export class AntColonyEngine {
         const digY = ant.y + Math.sin(desiredAngle) * 2.2;
         const removed = this.carveSmoothOval(digX, digY, 2.75, 2.55, false);
         if (removed > 0) {
-          this.rebuildNavFields(); // immediate flow field connectivity out of newly dug pocket!
+          this.navDirty = true;
           ant.carrying = 'soil';
           ant.task = 'carrying_soil';
           ant.targetX = this.findNearestEntranceX(ant.x);
@@ -2016,7 +2022,7 @@ export class AntColonyEngine {
           const digY = ant.y + Math.sin(desiredAngle) * 2.1;
           const removed = this.carveSmoothOval(digX, digY, 2.7, 2.5, false);
           if (removed > 0) {
-            this.rebuildNavFields();
+            this.navDirty = true;
             ant.carrying = 'soil';
             ant.task = 'carrying_soil';
             ant.targetX = this.findNearestEntranceX(ant.x);
@@ -2027,7 +2033,7 @@ export class AntColonyEngine {
         } else if (ant.task === 'carrying_soil') {
           // Open a tiny clearance around a tight pocket so excavator never traps itself
           this.carveSmoothOval(ant.x, ant.y, 2.6, 2.4, true);
-          this.rebuildNavFields();
+          this.navDirty = true;
         } else if (ant.caste === 'minor' && ant.carrying === 'none') {
           this.assignWorkerTask(ant);
         } else if (ant.caste === 'major') {
@@ -2104,6 +2110,8 @@ export class AntColonyEngine {
 
   private rebuildNavFields(): void {
     this.navDirty = false;
+    this.navImmediate = false;
+    this.navRebuildCooldown = 0.25;
 
     const entrances: number[] = [];
     let inMouth = false;
