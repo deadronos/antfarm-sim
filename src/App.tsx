@@ -6,13 +6,14 @@ import { AntColonyEngine } from './sim/AntColonyEngine';
 import { ColonyConfig, ColonySnapshot, SimSpeed, ViewScreen } from './sim/types';
 
 const DEFAULT_CONFIG: ColonyConfig = {
-  colonyName: 'Oakwood Terrarium',
+  colonyName: 'Oakwood Formicarium',
   speciesId: 'lasius_niger',
   substrateId: 'sandy_loam',
 };
 
 export const App: React.FC = () => {
-  const [screen, setScreen] = useState<ViewScreen>('setup');
+  // Launch directly into the live full-bleed 3D formicarium diorama!
+  const [screen, setScreen] = useState<ViewScreen>('sim');
   const [config, setConfig] = useState<ColonyConfig>(DEFAULT_CONFIG);
   const [speed, setSpeed] = useState<SimSpeed>(1);
 
@@ -28,27 +29,19 @@ export const App: React.FC = () => {
     setSnapshot(engine.getSnapshot());
   }, [engine]);
 
-  // Periodically sync React UI snapshot with simulation engine
-  // Also advance engine gently when on Dashboard so colony remains alive across views
+  // Keep UI telemetry synced smoothly; gently tick simulation when viewing Dashboard
   useEffect(() => {
     const interval = window.setInterval(() => {
       if (screen === 'dashboard' && speed > 0) {
         engine.step(0.25, speed);
       }
       setSnapshot(engine.getSnapshot());
-    }, 250);
+    }, 220);
     return () => window.clearInterval(interval);
   }, [engine, screen, speed]);
 
-  const handleLaunchColony = () => {
-    engine.reset(config, false);
-    setSpeed(1);
-    refreshSnapshot();
-    setScreen('sim');
-  };
-
-  const handleQuickDemo = () => {
-    engine.reset(config, true);
+  const handleLaunchColony = (demoMode: boolean) => {
+    engine.reset(config, demoMode);
     setSpeed(1);
     refreshSnapshot();
     setScreen('sim');
@@ -64,9 +57,9 @@ export const App: React.FC = () => {
       <ColonySetupView
         config={config}
         onChangeConfig={setConfig}
-        onLaunchColony={handleLaunchColony}
-        onQuickDemo={handleQuickDemo}
-        onOpenDashboard={handleOpenDashboard}
+        onLaunchYoung={() => handleLaunchColony(false)}
+        onLaunchMature={() => handleLaunchColony(true)}
+        onReturnToSim={() => setScreen('sim')}
       />
     );
   }
@@ -89,7 +82,7 @@ export const App: React.FC = () => {
       snapshot={snapshot}
       speed={speed}
       onChangeSpeed={setSpeed}
-      onBackToSetup={() => setScreen('setup')}
+      onOpenSetup={() => setScreen('setup')}
       onOpenDashboard={handleOpenDashboard}
       onForceRefresh={refreshSnapshot}
     />

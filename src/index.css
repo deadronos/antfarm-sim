@@ -2,6 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: dark;
+  --scrollbar-thumb: #3c4352;
+  --scrollbar-track: #11141a;
+}
+
 .material-symbols-outlined {
   display: inline-block;
   width: 1em;
@@ -15,18 +21,43 @@
   font-variation-settings: 'FILL' 0, 'wght' 450, 'GRAD' 0, 'opsz' 24;
 }
 
-/* Subtle custom scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+/* Standard CSS scrollbar theming (Modern Web Guidance) */
+.lab-scroller {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
-::-webkit-scrollbar-track {
-  background: #f4f3f1;
+
+@supports not (scrollbar-color: auto) {
+  .lab-scroller {
+    scrollbar-width: auto;
+  }
+
+  .lab-scroller::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .lab-scroller::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+
+  .lab-scroller::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 4px;
+  }
 }
-::-webkit-scrollbar-thumb {
-  background: #c4c5d7;
-  border-radius: 3px;
+
+/* Accessible toolbar focus & reduced-motion guard */
+[role='toolbar'] button:focus-visible {
+  outline: 2px solid #f59e0b;
+  outline-offset: 2px;
 }
-::-webkit-scrollbar-thumb:hover {
-  background: #747686;
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

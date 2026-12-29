@@ -1,7 +1,7 @@
 import React from 'react';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
-import { ColonyFocus, ColonySnapshot } from '../sim/types';
+import { ColonyFocus, ColonySnapshot, TelemetryPoint } from '../sim/types';
 
 interface ColonyDashboardViewProps {
   engine: AntColonyEngine;
@@ -11,23 +11,87 @@ interface ColonyDashboardViewProps {
   onForceRefresh: () => void;
 }
 
-const FOCUS_COPY: Record<ColonyFocus, { label: string; note: string; workerTask: string }> = {
+const FOCUS_COPY: Record<ColonyFocus, { label: string; note: string }> = {
   balanced: {
     label: 'Balanced',
-    note: 'Balanced allocation across foraging, tunneling, and brood care.',
-    workerTask: 'Foraging (50%) · Digging (50%)',
+    note: 'Equilibrated allocation across foraging, subterranean excavation, and larval care.',
   },
   excavate: {
     label: 'Excavate',
-    note: 'Excavation priority: workers expanding deep subterranean galleries.',
-    workerTask: 'Foraging (25%) · Digging (75%)',
+    note: 'Excavation priority: workers carve deep galleries and enlarge the surface crater.',
   },
   forage: {
     label: 'Forage',
-    note: 'Foraging priority: maximizing surface nectar and seed collection.',
-    workerTask: 'Foraging (80%) · Digging (20%)',
+    note: 'Foraging priority: maximum recruitment along amber pheromone trails.',
   },
 };
+
+function SparklineChart({
+  data,
+  accessor,
+  stroke,
+  fillId,
+  label,
+  unit,
+}: {
+  data: TelemetryPoint[];
+  accessor: (p: TelemetryPoint) => number;
+  stroke: string;
+  fillId: string;
+  label: string;
+  unit: string;
+}) {
+  const vals = data.map(accessor);
+  const latest = vals[vals.length - 1] ?? 0;
+  const minV = Math.min(...vals, latest) * 0.88;
+  const maxV = Math.max(...vals, latest + 1) * 1.08;
+  const w = 280;
+  const h = 76;
+
+  const points = vals.map((v, idx) => {
+    const x = vals.length > 1 ? (idx / (vals.length - 1)) * w : w;
+    const norm = maxV > minV ? (v - minV) / (maxV - minV) : 0.5;
+    const y = h - 8 - norm * (h - 16);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+
+  const linePath = points.length > 0 ? `M ${points.join(' L ')}` : '';
+  const areaPath =
+    points.length > 1 ? `${linePath} L ${w},${h} L 0,${h} Z` : '';
+
+  return (
+    <div className="rounded-lg bg-obsidian-950/60 border border-white/10 p-3.5 flex flex-col gap-2">
+      <div className="flex items-baseline justify-between">
+        <span className="font-mono text-[11px] uppercase tracking-wider text-stone-400">
+          {label}
+        </span>
+        <span className="font-mono text-[13px] font-semibold text-stone-100 tabular-nums">
+          {latest}
+          {unit}
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-20 overflow-visible" aria-hidden="true">
+        <defs>
+          <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={stroke} stopOpacity="0.32" />
+            <stop offset="100%" stopColor={stroke} stopOpacity="0.0" />
+          </linearGradient>
+        </defs>
+        {areaPath && <path d={areaPath} fill={`url(#${fillId})`} />}
+        {linePath && (
+          <path
+            d={linePath}
+            fill="none"
+            stroke={stroke}
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+      </svg>
+    </div>
+  );
+}
 
 export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
   engine,
@@ -45,104 +109,101 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
     onForceRefresh();
   };
 
-  const handleDropHoneydew = () => {
-    const x = 24 + Math.random() * 72;
-    engine.dropFoodAt(x, 12, 'honeydew');
+  const handleDropFood = () => {
+    const x = 35 + Math.random() * 110;
+    engine.dropFoodAt(x, 18, species.preferredFood);
     onForceRefresh();
   };
 
   const handleMistTank = () => {
-    engine.mistTerrarium();
+    engine.mistAt();
     onForceRefresh();
   };
 
-  const healthColorClass =
-    snapshot.healthStatus === 'Healthy'
-      ? 'text-success'
-      : snapshot.healthStatus === 'Thirsty'
-        ? 'text-warning'
-        : 'text-light-error';
+  const statusStyle =
+    snapshot.healthStatus === 'Thriving'
+      ? 'text-emerald-300 bg-emerald-500/15 border-emerald-400/35'
+      : snapshot.healthStatus === 'Alert'
+        ? 'text-rose-300 bg-rose-500/15 border-rose-400/35'
+        : 'text-amber-300 bg-amber-500/15 border-amber-400/35';
 
   return (
-    <div className="min-h-screen flex flex-col bg-light-surface text-light-on-surface">
-      {/* Top Header */}
-      <header className="w-full border-b-[1.5px] border-light-outline-variant bg-light-surface-container-lowest px-gutter-lg py-gutter-md">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-gutter-md">
-          <div className="flex items-center gap-gutter-sm">
-            <div className="w-9 h-9 rounded bg-light-primary text-light-on-primary flex items-center justify-center">
+    <div className="min-h-screen flex flex-col bg-obsidian-950 text-stone-100">
+      {/* Compact Header */}
+      <header className="w-full border-b border-white/10 bg-obsidian-900/90 backdrop-blur-md px-6 py-3">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-md bg-gradient-to-br from-amber-500 to-amber-700 text-obsidian-950 flex items-center justify-center">
               <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                 pest_control
               </span>
             </div>
-            <div className="flex items-baseline gap-gutter-sm">
-              <span className="font-headline text-headline-md text-light-on-surface">
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-headline text-[19px] font-bold text-stone-100">
                 Formicarium Lab
               </span>
-              <span
-                role="status"
-                className="inline-flex items-center px-gutter-sm py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant border-[1.5px] border-light-outline-variant"
-              >
-                <span className="font-mono text-mono-sm">3D Sandbox · v1.4</span>
+              <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-[11px] text-stone-300">
+                Biometrics &amp; Telemetry
               </span>
             </div>
           </div>
 
-          <nav className="flex items-center gap-gutter-sm" aria-label="Primary navigation">
+          <nav className="flex items-center gap-2.5" aria-label="Primary navigation">
             <button
               type="button"
               onClick={onOpenSetup}
-              className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface border-[1.5px] border-light-outline-variant hover:bg-light-surface-container-low hover:border-light-outline transition-colors duration-state-change ease-state-change"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/12 text-stone-200 text-[13px] font-label transition-colors"
             >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
                 tune
               </span>
-              <span className="font-label text-label-lg">Colony Setup</span>
+              Colony Setup
             </button>
 
             <button
               type="button"
               onClick={onOpenTerrarium}
-              className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary text-light-on-primary border-[1.5px] border-light-primary hover:bg-light-primary-container transition-colors duration-state-change ease-state-change"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-obsidian-950 font-bold text-[13px] font-label transition-colors"
             >
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                3d_rotation
+                view_in_ar
               </span>
-              <span className="font-label text-label-lg">Open 3D Terrarium</span>
+              Open 3D Terrarium
             </button>
           </nav>
         </div>
       </header>
 
-      {/* Main Dashboard Content */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-gutter-lg py-gutter-xl flex flex-col gap-gutter-lg">
-        {/* Page Heading & Colony Focus Selector */}
-        <section className="flex flex-wrap items-end justify-between gap-gutter-md">
-          <div className="flex flex-col gap-gutter-xs">
-            <div className="flex items-center gap-gutter-sm">
-              <h1 className="font-headline text-headline-lg text-light-on-surface">
+      {/* Main Analytics Content */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-6 py-7 flex flex-col gap-6">
+        {/* Heading + Colony Focus Switcher */}
+        <section className="flex flex-wrap items-end justify-between gap-4">
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2.5">
+              <h1 className="font-headline text-[28px] font-bold text-stone-50">
                 {snapshot.colonyName}
               </h1>
               <span
                 role="status"
-                className={`inline-flex items-center px-gutter-sm py-0.5 rounded-sm bg-light-surface-container-low ${healthColorClass} border-[1.5px] border-light-outline-variant`}
+                className={`px-2 py-0.5 rounded border text-[11px] font-label ${statusStyle}`}
               >
-                <span className="font-label text-label-sm">{snapshot.healthStatus}</span>
+                {snapshot.healthStatus}
               </span>
             </div>
-            <p className="font-body text-body-md text-light-on-surface-variant">
-              {species.name} · Day {snapshot.day} · {substrate.name} Substrate
+            <p className="text-[13px] text-stone-400">
+              <span className="italic text-amber-300/90">{species.name}</span> · Day {snapshot.day} ·{' '}
+              {substrate.name} Substrate · {snapshot.excavatedCm3} cm³ excavated
             </p>
           </div>
 
-          {/* Colony Priority Mode */}
-          <div className="flex items-center gap-gutter-sm">
-            <span className="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
-              Colony Focus
+          <div className="flex items-center gap-2.5">
+            <span className="font-mono text-[11px] text-stone-400 uppercase tracking-wider">
+              Directive
             </span>
             <div
               role="tablist"
               aria-label="Colony priority focus"
-              className="inline-flex items-center p-1 rounded bg-light-surface-container border-[1.5px] border-light-outline-variant gap-1"
+              className="inline-flex items-center p-1 rounded-lg bg-obsidian-900 border border-white/10 gap-1"
             >
               {(['balanced', 'excavate', 'forage'] as ColonyFocus[]).map((mode) => {
                 const active = snapshot.focus === mode;
@@ -153,10 +214,10 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
                     type="button"
                     aria-selected={active}
                     onClick={() => handleSetFocus(mode)}
-                    className={`px-gutter-sm py-1 rounded-sm font-label text-label-sm transition-colors duration-state-change ease-state-change ${
+                    className={`px-3 py-1 rounded text-[12px] font-label transition-colors ${
                       active
-                        ? 'bg-light-primary text-light-on-primary'
-                        : 'text-light-on-surface-variant hover:bg-light-surface-container-low'
+                        ? 'bg-amber-500 text-obsidian-950 font-semibold'
+                        : 'text-stone-400 hover:text-stone-100 hover:bg-white/5'
                     }`}
                   >
                     {FOCUS_COPY[mode].label}
@@ -167,328 +228,245 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
           </div>
         </section>
 
-        {/* Top KPI Strip (4 Equal-Height Cards) */}
-        <section
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-md items-stretch"
-          aria-label="Colony Key Metrics"
-        >
-          <article className="h-full rounded-md bg-light-surface-container-lowest border-[1.5px] border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+        {/* Top KPI Strip */}
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Key metrics">
+          <article className="rounded-xl bg-obsidian-900 border border-white/10 p-4 flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between">
-              <span className="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
-                Population
-              </span>
-              <span className="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">
+              <span className="font-mono text-[11px] text-stone-400 uppercase">Colony Census</span>
+              <span className="material-symbols-outlined text-[19px] text-amber-400" aria-hidden="true">
                 groups
               </span>
             </div>
-            <div className="flex items-baseline gap-gutter-sm">
-              <span className="font-headline text-headline-lg text-light-on-surface tabular-nums">
+            <div className="flex items-baseline gap-2">
+              <span className="font-headline text-[30px] font-bold tabular-nums text-stone-50">
                 {snapshot.population}
               </span>
-              <span className="font-mono text-mono-sm text-success tabular-nums">
-                +{snapshot.growthPerWeek} / wk
+              <span className="font-mono text-[11px] text-emerald-400 tabular-nums">
+                +{snapshot.growthPerWeek}/wk
               </span>
             </div>
-            <span className="font-body text-body-sm text-light-on-surface-variant">
-              1 Queen · {snapshot.broodCount} Brood &amp; Pupae
+            <span className="text-[12px] text-stone-400 tabular-nums">
+              {snapshot.adultCount} Adults ({snapshot.callowCount} Callow) · {snapshot.broodCount} Brood
             </span>
           </article>
 
-          <article className="h-full rounded-md bg-light-surface-container-lowest border-[1.5px] border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <article className="rounded-xl bg-obsidian-900 border border-white/10 p-4 flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between">
-              <span className="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
-                Honeydew Nectar
-              </span>
-              <span className="material-symbols-outlined text-[20px] text-light-tertiary" aria-hidden="true">
+              <span className="font-mono text-[11px] text-stone-400 uppercase">Honeydew &amp; Seeds</span>
+              <span className="material-symbols-outlined text-[19px] text-amber-300" aria-hidden="true">
                 water_drop
               </span>
             </div>
-            <div className="flex items-baseline gap-gutter-sm">
-              <span className="font-headline text-headline-lg text-light-on-surface tabular-nums">
+            <div className="flex items-baseline gap-2">
+              <span className="font-headline text-[30px] font-bold tabular-nums text-stone-50">
                 {snapshot.nectarPct}%
               </span>
-              <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+              <span className="font-mono text-[11px] text-stone-400 tabular-nums">
                 {snapshot.nectarMg} mg
               </span>
             </div>
-            <span className="font-body text-body-sm text-light-on-surface-variant">
-              Stored in upper granary
+            <span className="text-[12px] text-stone-400 tabular-nums">
+              {snapshot.trophallaxisEvents} mouth-to-mouth trophallaxis exchanges
             </span>
           </article>
 
-          <article className="h-full rounded-md bg-light-surface-container-lowest border-[1.5px] border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <article className="rounded-xl bg-obsidian-900 border border-white/10 p-4 flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between">
-              <span className="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
-                Protein &amp; Seeds
-              </span>
-              <span className="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">
-                grain
+              <span className="font-mono text-[11px] text-stone-400 uppercase">Brood Pipeline</span>
+              <span className="material-symbols-outlined text-[19px] text-sky-400" aria-hidden="true">
+                egg_alt
               </span>
             </div>
-            <div className="flex items-baseline gap-gutter-sm">
-              <span className="font-headline text-headline-lg text-light-on-surface tabular-nums">
-                {snapshot.seedsPct}%
+            <div className="flex items-baseline gap-2">
+              <span className="font-headline text-[30px] font-bold tabular-nums text-stone-50">
+                {snapshot.broodCount}
               </span>
-              <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                {snapshot.seedsMg} mg
+              <span className="font-mono text-[11px] text-sky-300 tabular-nums">
+                {snapshot.nextEclosionHours}h to hatch
               </span>
             </div>
-            <span className="font-body text-body-sm text-light-on-surface-variant">
-              Foragers active on surface
+            <span className="text-[12px] text-stone-400 tabular-nums">
+              {snapshot.eggCount} Eggs · {snapshot.larvaCount} Larvae · {snapshot.pupaCount} Pupae
             </span>
           </article>
 
-          <article className="h-full rounded-md bg-light-surface-container-lowest border-[1.5px] border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <article className="rounded-xl bg-obsidian-900 border border-white/10 p-4 flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between">
-              <span className="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
-                Terrarium Climate
-              </span>
-              <span className="material-symbols-outlined text-[20px] text-success" aria-hidden="true">
+              <span className="font-mono text-[11px] text-stone-400 uppercase">Microclimate</span>
+              <span className="material-symbols-outlined text-[19px] text-emerald-400" aria-hidden="true">
                 thermostat
               </span>
             </div>
-            <div className="flex items-baseline gap-gutter-sm">
-              <span className="font-headline text-headline-lg text-light-on-surface tabular-nums">
+            <div className="flex items-baseline gap-2">
+              <span className="font-headline text-[30px] font-bold tabular-nums text-stone-50">
                 {snapshot.moisturePct}%
               </span>
-              <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+              <span className="font-mono text-[12px] text-stone-300 tabular-nums">
                 {snapshot.temperatureC.toFixed(1)}°C
               </span>
             </div>
-            <span className="font-body text-body-sm text-light-on-surface-variant">
-              Optimal {substrate.name.toLowerCase()} humidity
+            <span className="text-[12px] text-stone-400">
+              Queen Vitality {snapshot.queenVitality}% · {substrate.name}
             </span>
           </article>
         </section>
 
+        {/* Live Telemetry Sparklines */}
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-4" aria-label="Historical telemetry trends">
+          <SparklineChart
+            data={snapshot.history}
+            accessor={(p) => p.population}
+            stroke="#f59e0b"
+            fillId="grad-pop"
+            label="Population Trend"
+            unit=" ants"
+          />
+          <SparklineChart
+            data={snapshot.history}
+            accessor={(p) => p.nectarPct}
+            stroke="#34d399"
+            fillId="grad-nectar"
+            label="Nectar Reserve"
+            unit="%"
+          />
+          <SparklineChart
+            data={snapshot.history}
+            accessor={(p) => p.moisturePct}
+            stroke="#38bdf8"
+            fillId="grad-moist"
+            label="Substrate Humidity"
+            unit="%"
+          />
+        </section>
+
         {/* Main 12-Column Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
-          {/* Left 8 Columns: Resource Reserves + Caste Allocation Table */}
-          <div className="lg:col-span-8 flex flex-col gap-gutter-lg">
-            {/* Resource Reserves Card */}
-            <section
-              className="rounded-md bg-light-surface-container-lowest border-[1.5px] border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md"
-              aria-label="Resource Reserves"
-            >
-              <header className="flex flex-wrap items-center justify-between gap-gutter-sm pb-gutter-sm border-b-[1.5px] border-light-outline-variant">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left 8 Columns: Reserves + Caste Role Allocation */}
+          <div className="lg:col-span-8 flex flex-col gap-6">
+            <section className="rounded-xl bg-obsidian-900 border border-white/10 p-5 flex flex-col gap-4">
+              <header className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
                 <div>
-                  <h2 className="font-headline text-headline-md text-light-on-surface">
-                    Resource Reserves
+                  <h2 className="font-headline text-[18px] font-bold text-stone-100">
+                    Metabolic Reserves
                   </h2>
-                  <p className="font-body text-body-sm text-light-on-surface-variant">
-                    Daily colony intake versus subterranean storage capacity.
+                  <p className="text-[12px] text-stone-400">
+                    Direct terrarium interventions immediately propagate to active foragers.
                   </p>
                 </div>
-                <div className="flex items-center gap-gutter-sm">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleDropHoneydew}
-                    className="inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded bg-light-surface-container-lowest text-light-on-surface border-[1.5px] border-light-outline-variant hover:bg-light-surface-container-low hover:border-light-primary transition-colors duration-state-change ease-state-change"
+                    onClick={handleDropFood}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-[12px] font-label transition-colors"
                   >
-                    <span className="material-symbols-outlined text-[16px] text-light-tertiary" aria-hidden="true">
+                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                       water_drop
                     </span>
-                    <span className="font-label text-label-sm">Drop Honeydew</span>
+                    Feed {species.preferredFood}
                   </button>
                   <button
                     type="button"
                     onClick={handleMistTank}
-                    className="inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded bg-light-surface-container-lowest text-light-on-surface border-[1.5px] border-light-outline-variant hover:bg-light-surface-container-low hover:border-light-primary transition-colors duration-state-change ease-state-change"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 text-[12px] font-label transition-colors"
                   >
-                    <span className="material-symbols-outlined text-[16px] text-light-primary" aria-hidden="true">
+                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                       humidity_percentage
                     </span>
-                    <span className="font-label text-label-sm">Mist Terrarium</span>
+                    Mist Tank
                   </button>
                 </div>
               </header>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-title text-title-md text-light-on-surface">
-                      Honeydew Nectar
-                    </span>
-                    <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                      {snapshot.nectarPct}% · +18 mg/d
-                    </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {[
+                  { label: 'Honeydew Nectar', pct: snapshot.nectarPct, sub: `${snapshot.nectarMg} mg`, color: 'bg-amber-400' },
+                  { label: 'Botanical Seeds', pct: snapshot.seedsPct, sub: `${snapshot.seedsMg} mg`, color: 'bg-yellow-500' },
+                  { label: 'Insect Protein', pct: snapshot.proteinPct, sub: `${snapshot.proteinMg} mg`, color: 'bg-rose-400' },
+                  species.hasFungusGarden
+                    ? { label: 'Leucoagaricus Fungus', pct: snapshot.fungusBiomassPct, sub: 'Symbiotic biomass', color: 'bg-emerald-400' }
+                    : { label: 'Soil Humidity', pct: snapshot.moisturePct, sub: substrate.name, color: 'bg-sky-400' },
+                ].map((bar) => (
+                  <div key={bar.label} className="flex flex-col gap-1.5">
+                    <div className="flex justify-between text-[12px]">
+                      <span className="font-semibold text-stone-200">{bar.label}</span>
+                      <span className="font-mono text-stone-400 tabular-nums">
+                        {bar.pct}% · {bar.sub}
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-obsidian-950 border border-white/10 overflow-hidden">
+                      <div
+                        className={`h-full ${bar.color} rounded-full transition-all duration-300`}
+                        style={{ width: `${bar.pct}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="w-full h-2.5 rounded-sm bg-light-surface-container border border-light-outline-variant overflow-hidden">
-                    <div
-                      className="h-full bg-accent rounded-sm transition-all duration-surface-enter"
-                      style={{ width: `${snapshot.nectarPct}%` }}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-title text-title-md text-light-on-surface">
-                      Crushed Seeds
-                    </span>
-                    <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                      {snapshot.seedsPct}% · +9 mg/d
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-sm bg-light-surface-container border border-light-outline-variant overflow-hidden">
-                    <div
-                      className="h-full bg-light-primary rounded-sm transition-all duration-surface-enter"
-                      style={{ width: `${snapshot.seedsPct}%` }}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-title text-title-md text-light-on-surface">
-                      Insect Protein
-                    </span>
-                    <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                      {snapshot.proteinPct}% · {snapshot.proteinPct > 45 ? '+4 mg/d' : '-4 mg/d'}
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-sm bg-light-surface-container border border-light-outline-variant overflow-hidden">
-                    <div
-                      className="h-full bg-light-secondary rounded-sm transition-all duration-surface-enter"
-                      style={{ width: `${snapshot.proteinPct}%` }}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-title text-title-md text-light-on-surface">
-                      Soil Moisture
-                    </span>
-                    <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                      {snapshot.moisturePct}% · {snapshot.moisturePct >= 50 ? 'Stable' : 'Low'}
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-sm bg-light-surface-container border border-light-outline-variant overflow-hidden">
-                    <div
-                      className="h-full bg-success rounded-sm transition-all duration-surface-enter"
-                      style={{ width: `${snapshot.moisturePct}%` }}
-                    />
-                  </div>
-                </div>
+                ))}
               </div>
             </section>
 
-            {/* Caste Distribution & Task Assignment Table */}
-            <section
-              className="rounded-md bg-light-surface-container-lowest border-[1.5px] border-light-outline-variant overflow-hidden"
-              aria-label="Caste Distribution"
-            >
-              <header className="px-gutter-lg py-gutter-md border-b-[1.5px] border-light-outline-variant flex items-center justify-between gap-gutter-sm">
+            {/* Caste & Role Allocation Table */}
+            <section className="rounded-xl bg-obsidian-900 border border-white/10 overflow-hidden">
+              <header className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
                 <div>
-                  <h2 className="font-headline text-headline-md text-light-on-surface">
-                    Caste Distribution &amp; Roles
+                  <h2 className="font-headline text-[18px] font-bold text-stone-100">
+                    Caste &amp; Division of Labor
                   </h2>
-                  <p className="font-body text-body-sm text-light-on-surface-variant">
-                    {focusInfo.note}
-                  </p>
+                  <p className="text-[12px] text-stone-400">{focusInfo.note}</p>
                 </div>
-                <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                  4 Castes
+                <span className="font-mono text-[11px] text-stone-400 tabular-nums">
+                  {snapshot.adultCount} Active Adults
                 </span>
               </header>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+                <table className="w-full text-left border-collapse text-[13px]">
                   <thead>
-                    <tr className="border-b-[1.5px] border-light-outline-variant bg-light-surface-container-low">
-                      <th className="px-gutter-lg py-gutter-sm font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
-                        Caste
-                      </th>
-                      <th className="px-gutter-md py-gutter-sm font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
-                        Count
-                      </th>
-                      <th className="px-gutter-md py-gutter-sm font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
-                        Primary Task
-                      </th>
-                      <th className="px-gutter-md py-gutter-sm font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">
-                        Zone
-                      </th>
-                      <th className="px-gutter-lg py-gutter-sm font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider text-right">
-                        Status
-                      </th>
+                    <tr className="border-b border-white/10 bg-obsidian-950/50 font-mono text-[11px] text-stone-400 uppercase">
+                      <th className="px-5 py-2.5">Role / Caste</th>
+                      <th className="px-4 py-2.5">Count</th>
+                      <th className="px-4 py-2.5">Primary Behavior</th>
+                      <th className="px-5 py-2.5 text-right">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-light-outline-variant">
+                  <tbody className="divide-y divide-white/8">
                     <tr>
-                      <td className="px-gutter-lg py-gutter-sm font-title text-title-md text-light-on-surface">
-                        Queen
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-mono text-mono-md text-light-on-surface tabular-nums">
-                        1
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface-variant">
-                        Egg laying (12/day)
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant">
-                        Queen Chamber
-                      </td>
-                      <td className="px-gutter-lg py-gutter-sm text-right">
-                        <span className="font-mono text-mono-sm text-success tabular-nums">
-                          {snapshot.queenVitality}% Vitality
-                        </span>
+                      <td className="px-5 py-2.5 font-semibold text-stone-100">Royal Queen</td>
+                      <td className="px-4 py-2.5 font-mono tabular-nums">1</td>
+                      <td className="px-4 py-2.5 text-stone-400">Oviposition &amp; pheromone regulation</td>
+                      <td className="px-5 py-2.5 text-right font-mono text-[12px] text-emerald-400 tabular-nums">
+                        {snapshot.queenVitality}% Vitality
                       </td>
                     </tr>
                     <tr>
-                      <td className="px-gutter-lg py-gutter-sm font-title text-title-md text-light-on-surface">
-                        Minor Workers
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-mono text-mono-md text-light-on-surface tabular-nums">
-                        {snapshot.minorCount}
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface-variant">
-                        {focusInfo.workerTask}
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant">
-                        Upper Tunnels
-                      </td>
-                      <td className="px-gutter-lg py-gutter-sm text-right">
-                        <span className="font-mono text-mono-sm text-light-primary tabular-nums">
-                          Active
-                        </span>
+                      <td className="px-5 py-2.5 font-semibold text-stone-100">Forager Workers</td>
+                      <td className="px-4 py-2.5 font-mono tabular-nums">{snapshot.roleCounts.forager}</td>
+                      <td className="px-4 py-2.5 text-stone-400">Trail laying, surface harvesting, trophallaxis</td>
+                      <td className="px-5 py-2.5 text-right font-mono text-[12px] text-amber-300">
+                        Active
                       </td>
                     </tr>
                     <tr>
-                      <td className="px-gutter-lg py-gutter-sm font-title text-title-md text-light-on-surface">
-                        Major Soldiers
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-mono text-mono-md text-light-on-surface tabular-nums">
-                        {snapshot.majorCount}
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface-variant">
-                        Nest perimeter patrol
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant">
-                        Entrance Shaft
-                      </td>
-                      <td className="px-gutter-lg py-gutter-sm text-right">
-                        <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                          Patrolling
-                        </span>
+                      <td className="px-5 py-2.5 font-semibold text-stone-100">Excavator Workers</td>
+                      <td className="px-4 py-2.5 font-mono tabular-nums">{snapshot.roleCounts.excavator}</td>
+                      <td className="px-4 py-2.5 text-stone-400">Gallery carving &amp; surface crater mounding</td>
+                      <td className="px-5 py-2.5 text-right font-mono text-[12px] text-orange-300">
+                        Tunneling
                       </td>
                     </tr>
                     <tr>
-                      <td className="px-gutter-lg py-gutter-sm font-title text-title-md text-light-on-surface">
-                        Brood &amp; Pupae
+                      <td className="px-5 py-2.5 font-semibold text-stone-100">Nurse Workers</td>
+                      <td className="px-4 py-2.5 font-mono tabular-nums">{snapshot.roleCounts.nurse}</td>
+                      <td className="px-4 py-2.5 text-stone-400">Brood transport, larval feeding, queen grooming</td>
+                      <td className="px-5 py-2.5 text-right font-mono text-[12px] text-sky-300">
+                        Tending
                       </td>
-                      <td className="px-gutter-md py-gutter-sm font-mono text-mono-md text-light-on-surface tabular-nums">
-                        {snapshot.broodCount}
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface-variant">
-                        Larval feeding &amp; pupation
-                      </td>
-                      <td className="px-gutter-md py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant">
-                        Nursery B2
-                      </td>
-                      <td className="px-gutter-lg py-gutter-sm text-right">
-                        <span className="font-mono text-mono-sm text-light-tertiary tabular-nums">
-                          {snapshot.nextEclosionHours}h to eclosion
-                        </span>
+                    </tr>
+                    <tr>
+                      <td className="px-5 py-2.5 font-semibold text-stone-100">Major Soldiers</td>
+                      <td className="px-4 py-2.5 font-mono tabular-nums">{snapshot.majorCount}</td>
+                      <td className="px-4 py-2.5 text-stone-400">Entrance defense &amp; alarm pheromone response</td>
+                      <td className="px-5 py-2.5 text-right font-mono text-[12px] text-indigo-300">
+                        Patrolling
                       </td>
                     </tr>
                   </tbody>
@@ -497,98 +475,62 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
             </section>
           </div>
 
-          {/* Right 4 Columns: Chambers & Field Log */}
-          <div className="lg:col-span-4 flex flex-col gap-gutter-lg">
-            {/* Chamber Network Status */}
-            <section
-              className="rounded-md bg-light-surface-container-lowest border-[1.5px] border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md"
-              aria-label="Chamber Network"
-            >
-              <header className="flex items-center justify-between pb-gutter-sm border-b-[1.5px] border-light-outline-variant">
-                <h2 className="font-headline text-headline-md text-light-on-surface">Chambers</h2>
-                <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                  {snapshot.chambers.length} Excavated
+          {/* Right 4 Columns: Chambers + Categorized Field Log */}
+          <div className="lg:col-span-4 flex flex-col gap-6">
+            <section className="rounded-xl bg-obsidian-900 border border-white/10 p-5 flex flex-col gap-3">
+              <header className="flex items-center justify-between pb-2.5 border-b border-white/10">
+                <h2 className="font-headline text-[18px] font-bold text-stone-100">
+                  Subterranean Vaults
+                </h2>
+                <span className="font-mono text-[11px] text-stone-400 tabular-nums">
+                  {snapshot.chambers.length} Chambers
                 </span>
               </header>
 
-              <ul className="flex flex-col gap-gutter-sm max-h-64 overflow-y-auto pr-1">
-                {snapshot.chambers.map((ch, idx) => {
-                  let rightLabel = 'Active';
-                  let rightColor = 'text-light-on-surface-variant';
-                  if (ch.kind === 'queen') {
-                    rightLabel = `${Math.min(95, snapshot.moisturePct + 4)}% Hum`;
-                    rightColor = 'text-success';
-                  } else if (ch.kind === 'nursery') {
-                    rightLabel = `${snapshot.broodCount} Brood`;
-                  } else if (ch.kind === 'granary') {
-                    rightLabel = `${snapshot.nectarPct}% Full`;
-                    rightColor = 'text-light-primary';
-                  } else if (ch.kind === 'fungus') {
-                    rightLabel = 'Thriving';
-                    rightColor = 'text-success';
-                  } else if (ch.kind === 'compost') {
-                    rightLabel = 'Clean';
-                  }
-                  const isLast = idx === snapshot.chambers.length - 1;
-                  return (
-                    <li
-                      key={ch.id}
-                      className={`flex items-center justify-between gap-gutter-sm py-1 ${
-                        isLast ? '' : 'border-b border-light-outline-variant'
-                      }`}
-                    >
-                      <div className="flex flex-col">
-                        <span className="font-title text-title-md text-light-on-surface">
-                          {ch.name}
-                        </span>
-                        <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                          Depth -{ch.depthCm.toFixed(1)} cm
-                        </span>
-                      </div>
-                      <span className={`font-mono text-mono-sm tabular-nums ${rightColor}`}>
-                        {rightLabel}
+              <ul className="flex flex-col gap-2 max-h-60 overflow-y-auto lab-scroller pr-1">
+                {snapshot.chambers.map((ch) => (
+                  <li
+                    key={ch.id}
+                    className="flex items-center justify-between py-1.5 border-b border-white/8 last:border-b-0"
+                  >
+                    <div className="flex flex-col">
+                      <span className="text-[13px] font-semibold text-stone-100">{ch.name}</span>
+                      <span className="font-mono text-[11px] text-stone-400 tabular-nums">
+                        Depth -{ch.depthCm.toFixed(1)} cm
                       </span>
-                    </li>
-                  );
-                })}
+                    </div>
+                    <span className="font-mono text-[11px] text-amber-300/90 capitalize">
+                      {ch.kind}
+                    </span>
+                  </li>
+                ))}
               </ul>
             </section>
 
-            {/* Recent Colony Field Log */}
-            <section
-              className="rounded-md bg-light-surface-container-lowest border-[1.5px] border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md"
-              aria-label="Colony Field Log"
-            >
-              <header className="flex items-center justify-between pb-gutter-sm border-b-[1.5px] border-light-outline-variant">
-                <h2 className="font-headline text-headline-md text-light-on-surface">Field Log</h2>
-                <span className="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">
+            <section className="rounded-xl bg-obsidian-900 border border-white/10 p-5 flex flex-col gap-3">
+              <header className="flex items-center justify-between pb-2.5 border-b border-white/10">
+                <h2 className="font-headline text-[18px] font-bold text-stone-100">Field Log</h2>
+                <span className="material-symbols-outlined text-[19px] text-amber-400" aria-hidden="true">
                   menu_book
                 </span>
               </header>
 
-              <ul className="flex flex-col gap-gutter-sm">
-                {snapshot.fieldLog.slice(0, 5).map((entry, idx) => {
-                  const isLast = idx === Math.min(snapshot.fieldLog.length, 5) - 1;
-                  return (
-                    <li
-                      key={entry.id}
-                      className={`flex flex-col gap-0.5 ${
-                        isLast ? '' : 'pb-gutter-sm border-b border-light-outline-variant'
+              <ul className="flex flex-col gap-2.5 max-h-64 overflow-y-auto lab-scroller pr-1">
+                {snapshot.fieldLog.slice(0, 8).map((entry, idx) => (
+                  <li
+                    key={entry.id}
+                    className="pb-2 border-b border-white/8 last:border-b-0 flex flex-col gap-0.5"
+                  >
+                    <span
+                      className={`font-mono text-[10px] tabular-nums ${
+                        idx === 0 ? 'text-amber-300' : 'text-stone-400'
                       }`}
                     >
-                      <span
-                        className={`font-mono text-mono-sm tabular-nums ${
-                          idx === 0 ? 'text-light-primary' : 'text-light-on-surface-variant'
-                        }`}
-                      >
-                        Day {entry.day} · {entry.timeStr}
-                      </span>
-                      <p className="font-body text-body-sm text-light-on-surface">
-                        {entry.message}
-                      </p>
-                    </li>
-                  );
-                })}
+                      Day {entry.day} · {entry.timeStr} · {entry.category.toUpperCase()}
+                    </span>
+                    <p className="text-[12px] text-stone-200 leading-snug">{entry.message}</p>
+                  </li>
+                ))}
               </ul>
             </section>
           </div>

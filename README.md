@@ -1,22 +1,31 @@
-# Formicarium Lab — 3D Ant Colony Simulation
+# Formicarium Lab v2 — Volumetric 3D Ant Colony Simulation
 
-A relaxed 3D biology sandbox and ant farm simulator built with **React**, **TypeScript**, **Three.js**, and **Tailwind CSS**.
+A high-fidelity 3D myrmecology sandbox and volumetric ant farm simulator built with **React**, **TypeScript**, **Three.js**, **Procedural Binary glTF 2.0 (.glb) Models**, and **Tailwind CSS**.
 
-## Features
+## What's New in v2.0
 
-- **Colony Setup & Live 3D Preview**: Choose between *Lasius niger*, *Camponotus pennsylvanicus*, and *Atta cephalotes* (with symbiotic fungus chambers), plus three soil substrates (*Sandy Loam*, *Forest Humus*, *Chalk Clay*) with live 3D cutaway preview.
-- **Interactive 3D Glass Terrarium**:
-  - **Dig Mode**: Click or drag directly on the stratified 3D soil cutaway to carve new chambers and tunnels with soil particle bursts.
-  - **Feed Mode**: Drop golden honeydew droplets on the surface or inside chambers; foragers sense the gradient, harvest, lay pheromone trails, and haul food to the Granary Vault.
-  - **Pheromone Trails Overlay**: Visualize live dynamic foraging (amber) and home/exploration (cobalt) pheromone fields.
-  - **Specimen Inspector**: Click near any ant to track its caste, depth, task, and live behavioral log.
-  - **3D Orbit Camera**: Right-drag (or left-drag in Inspect mode) to orbit, scroll to zoom, and toggle between angled 3D view and flat cutaway.
-- **Colony Management & Resource Dashboard**: Monitor live population, brood eclosion, nectar/seed/protein reserves, soil humidity, caste roles, chamber depths, field logs, and switch Colony Focus (`Balanced`, `Excavate`, `Forage`).
+- **Sculpted 3D Anatomical GLB Models (`public/models/*.glb`)**:
+  - Reproducible procedural 3D sculptor (`npm run generate:models`) exporting smooth-normal glTF 2.0 binary assets for **Minor Workers**, **Polymorphic Major Soldiers**, **Royal Queens**, **Botanical Fern Fronds**, **Driftwood Branches**, and **Water-Worn Quartz Stones**.
+  - **GPU-Animated Insect Locomotion**: Custom PBR chitin `MeshPhysicalMaterial` (`clearcoat`, `sheen`, `RoomEnvironment` IBL) patched with a custom vertex shader driving an **alternating 6-leg tripod gait** (`L1/R2/L3` vs `R1/L2/R3`), independent sweeping **geniculate antennae**, articulated **serrated mandibles**, and translucent honeydew **crop distension** along gaster tergites.
+- **True Volumetric 3D Cutaway Soil & Museum Enclosure**:
+  - Continuous `180 × 120` soil density & moisture fields extracted into seamless **3D extruded Marching Squares earthen tunnel walls** with shared displacement and granular damp-earth PBR textures.
+  - Real-time undulating 3D top surface terrain that **grows an organic anthill crater mound** as excavator ants haul soil pellets out of the nest.
+  - Smooth sub-pixel analytical embedded pebbles, rootlets, real-time moisture darkening, walnut & brushed brass laboratory plinth, etched cm depth ruler, and physical glass panes.
+- **High-Fidelity Colony Biology**:
+  - **4-Channel Diffusing Pheromone Fields**: Food recruitment (amber), Home navigation (cyan), Brood care (violet), and Alarm defense (crimson — mobilizes Major Soldiers when the royal chamber or nursery is disturbed).
+  - **Mouth-to-Mouth Trophallaxis**: Full-crop workers pause face-to-face with hungry nestmates and the Queen to equalize liquid crop nectar.
+  - **Callow Sclerotization & Brood Transport**: Newly eclosed ants emerge pale golden-amber and darken over time; nurses physically pick up and carry eggs from the Royal Chamber to the Brood Nursery.
+  - **Leafcutter Fungus Symbiosis (*Atta cephalotes*)**: Workers hoist emerald leaf cuttings overhead into the subterranean chamber to grow a living 3D *Leucoagaricus* mycelium sponge.
+- **Darkroom Laboratory HUD & Macro Camera**:
+  - Interactive **Sculpt** (`Fine Tunnel` / `Vault Chamber`), **Feed** (`Honeydew` / `Seeds` / `Protein` / `Leaf`), **Mist**, and **Inspect** tools.
+  - **Red Lab Lamp** (660nm crimson darkroom observation lighting), **Pheromone Trails**, **Moisture Heatmap**, **3D Chamber Depth Pins**, and **Macro Follow-Cam** tracking any selected ant up close.
+  - **Biometrics & Telemetry Dashboard** with live SVG trend sparklines for population, nectar reserves, and substrate humidity.
 
 ## Getting Started
 
 ```bash
 npm install
+npm run generate:models   # optional: regenerates public/models/*.glb
 npm run dev
 ```
 
