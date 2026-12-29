@@ -28,6 +28,7 @@ export const SPECIES_LIST: SpeciesConfig[] = [
     hasFungusGarden: false,
     preferredFood: 'honeydew',
     maxLifespanHours: 720,
+    circadianProfile: 'diurnal',
   },
   {
     id: 'camponotus',
@@ -49,6 +50,7 @@ export const SPECIES_LIST: SpeciesConfig[] = [
     hasFungusGarden: false,
     preferredFood: 'protein',
     maxLifespanHours: 960,
+    circadianProfile: 'crepuscular_nocturnal',
   },
   {
     id: 'atta_cephalotes',
@@ -70,6 +72,7 @@ export const SPECIES_LIST: SpeciesConfig[] = [
     hasFungusGarden: true,
     preferredFood: 'leaf',
     maxLifespanHours: 840,
+    circadianProfile: 'tropical_steady',
   },
 ];
 

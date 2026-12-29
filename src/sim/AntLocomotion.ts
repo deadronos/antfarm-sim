@@ -82,20 +82,30 @@ export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionCon
     }
   }
 
-  // Subtle antenna pheromone chemotaxis for foragers
-  if (ant.task === 'foraging' && !hasFlowDirection) {
-    const pL = ctx.fields.samplePheromone(
-      ant.x + Math.cos(ant.angle - 0.55) * 2.4,
-      ant.y + Math.sin(ant.angle - 0.55) * 2.4,
-      'food'
-    );
-    const pR = ctx.fields.samplePheromone(
-      ant.x + Math.cos(ant.angle + 0.55) * 2.4,
-      ant.y + Math.sin(ant.angle + 0.55) * 2.4,
-      'food'
-    );
-    if (pL + pR > 0.06) {
-      desiredAngle += clamp((pR - pL) * 1.1, -0.4, 0.4);
+  // 1b. Emergent 4-channel pheromone chemotaxis (food, brood, alarm, home)
+  if (ant.task === 'foraging') {
+    const foodSteer = ctx.fields.samplePheromoneSteer(ant.x, ant.y, ant.angle, 'food', 2.6, 0.04);
+    if (foodSteer !== 0) {
+      desiredAngle += foodSteer * (hasFlowDirection ? 0.45 : 1.0);
+    }
+  } else if (ant.task === 'tending_brood') {
+    const broodSteer = ctx.fields.samplePheromoneSteer(ant.x, ant.y, ant.angle, 'brood', 2.8, 0.04);
+    if (broodSteer !== 0) {
+      desiredAngle += broodSteer * (hasFlowDirection ? 0.45 : 0.9);
+    }
+  } else if (ant.task === 'alarm_response') {
+    const alarmGrad = ctx.fields.sampleGradientAngle(ant.x, ant.y, 'alarm', 3.5, 0.04);
+    if (alarmGrad !== null) {
+      desiredAngle = turnToward(desiredAngle, alarmGrad, 0.85);
+    }
+  } else if (
+    ant.task === 'returning_food' ||
+    ant.task === 'carrying_brood' ||
+    ant.task === 'carrying_waste'
+  ) {
+    const homeSteer = ctx.fields.samplePheromoneSteer(ant.x, ant.y, ant.angle, 'home', 2.6, 0.04);
+    if (homeSteer !== 0) {
+      desiredAngle += homeSteer * (hasFlowDirection ? 0.35 : 0.85);
     }
   }
 
@@ -185,7 +195,11 @@ export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionCon
     if (ctx.rng() < digProb) {
       const digX = ant.x + Math.cos(desiredAngle) * 2.2;
       const digY = ant.y + Math.sin(desiredAngle) * 2.2;
-      const removed = ctx.terrain.carveSmoothOval(digX, digY, 2.75, 2.55, false);
+      const digRx =
+        ctx.speciesId === 'camponotus' ? 3.35 : ctx.speciesId === 'lasius_niger' ? 2.35 : 2.85;
+      const digRy =
+        ctx.speciesId === 'camponotus' ? 2.95 : ctx.speciesId === 'lasius_niger' ? 2.25 : 2.65;
+      const removed = ctx.terrain.carveSmoothOval(digX, digY, digRx, digRy, false);
       if (removed > 0) {
         ctx.nav.markDirty(false);
         ant.carrying = 'soil';
@@ -259,6 +273,19 @@ function stepSurfaceLocomotion(
   if (!targetOnSurface) {
     goalX = ctx.nav.findNearestEntranceX(ant.x);
     wantsToEnterTunnel = true;
+  } else if (ant.task === 'foraging') {
+    // Surface food pheromone chemotaxis: steer toward stronger adjacent food plume along contour
+    const leftX = clamp(ant.x - 3.5, 4, GRID_W - 5);
+    const rightX = clamp(ant.x + 3.5, 4, GRID_W - 5);
+    const pLeft = ctx.fields.samplePheromone(leftX, ctx.terrain.getSurfaceY(leftX) - 0.45, 'food');
+    const pRight = ctx.fields.samplePheromone(
+      rightX,
+      ctx.terrain.getSurfaceY(rightX) - 0.45,
+      'food'
+    );
+    if (Math.max(pLeft, pRight) > 0.06 && Math.abs(pRight - pLeft) > 0.025) {
+      goalX = pRight > pLeft ? Math.min(GRID_W - 8, ant.x + 10) : Math.max(8, ant.x - 10);
+    }
   }
 
   if (wantsToEnterTunnel && Math.abs(ant.x - goalX) < 3.0 && ctx.terrain.isOverTunnelMouth(ant.x)) {

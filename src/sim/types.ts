@@ -55,6 +55,7 @@ export interface SpeciesConfig {
   hasFungusGarden: boolean;
   preferredFood: FoodKind;
   maxLifespanHours: number;
+  circadianProfile: 'diurnal' | 'crepuscular_nocturnal' | 'tropical_steady';
 }
 
 export interface SubstrateConfig {
