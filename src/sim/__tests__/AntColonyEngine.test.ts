@@ -297,3 +297,141 @@ describe('AntColonyEngine simulation invariants', () => {
     expect(callow.sclerotization).toBeGreaterThan(initialSclerotization);
   });
 });
+
+describe('P2 #13: Worker lifespan, energy metabolism & Compost Sump necrophoresis', () => {
+  it('consumes worker energy, accelerates death under starvation, and spawns a corpse carried to Compost Sump', () => {
+    const engine = new AntColonyEngine(BASE_CONFIG, false, 1301);
+    const compost = engine.chambers.find((c) => c.kind === 'compost')!;
+    expect(compost).toBeDefined();
+
+    // Verify starvation accelerates energy loss and leads to death + corpse spawn
+    const starvingWorker = engine.ants.find((a) => a.caste === 'minor')!;
+    const starvingId = starvingWorker.id;
+    engine.brood = [];
+    for (const a of engine.ants) {
+      if (a.caste !== 'queen') a.crop = 0.08;
+    }
+    starvingWorker.energy = 0.03;
+    engine.nectarPct = 5;
+    engine.seedsPct = 5;
+
+    for (let i = 0; i < 80; i++) {
+      engine.step(0.04, 4);
+      if (engine.wasteItems.length > 0) break;
+    }
+
+    expect(engine.ants.some((a) => a.id === starvingId)).toBe(false);
+    expect(engine.wasteItems.length).toBeGreaterThanOrEqual(1);
+    const corpse = engine.wasteItems[0];
+    expect(corpse.kind).toBe('corpse');
+    expect(corpse.inCompost).toBe(false);
+
+    // Restore colony reserves & worker vitals and place an undertaker right next to the corpse
+    engine.nectarPct = 80;
+    engine.seedsPct = 70;
+    for (const a of engine.ants) {
+      a.crop = 0.8;
+      a.energy = 0.9;
+    }
+    const undertaker = engine.ants.find((a) => a.caste === 'minor')!;
+    undertaker.carrying = 'none';
+    undertaker.task = 'carrying_waste';
+    undertaker.x = corpse.x;
+    undertaker.y = corpse.y;
+    undertaker.targetX = corpse.x;
+    undertaker.targetY = corpse.y;
+    undertaker.stateTimer = 30;
+
+    // Step until undertaker picks up corpse
+    for (let i = 0; i < 20; i++) {
+      engine.step(0.04, 1);
+      if (corpse.carriedByAntId === undertaker.id) break;
+    }
+    expect(undertaker.carrying).toBe('waste');
+    expect(corpse.carriedByAntId).toBe(undertaker.id);
+
+    // Move undertaker into Compost Sump delivery radius and verify drop-off
+    undertaker.x = compost.x;
+    undertaker.y = engine.findFloorY(compost.x, compost.y) - 1.0;
+    engine.step(0.04, 1);
+
+    expect(corpse.inCompost).toBe(true);
+    expect(corpse.carriedByAntId).toBeNull();
+    expect(undertaker.carrying).toBe('none');
+  });
+
+  it('keeps a normal fed colony healthy without premature collapse', () => {
+    const engine = new AntColonyEngine(BASE_CONFIG, true, 1302);
+    const initialAdults = engine.ants.length;
+
+    for (let i = 0; i < 600; i++) {
+      engine.step(1 / 60, 4);
+    }
+
+    expect(engine.ants.length).toBeGreaterThanOrEqual(Math.floor(initialAdults * 0.85));
+  });
+});
+
+describe('P2 #14: Closed colony metabolic loops', () => {
+  it('does not credit reserves on dropFoodAt() and only credits upon worker delivery to Granary', () => {
+    const engine = new AntColonyEngine(BASE_CONFIG, false, 1401);
+    engine.nectarPct = 50;
+    engine.seedsPct = 50;
+    engine.proteinPct = 50;
+    engine.fungusBiomassPct = 50;
+
+    engine.dropFoodAt(60, 18, 'honeydew');
+    engine.dropFoodAt(80, 18, 'seed');
+    engine.dropFoodAt(100, 18, 'protein');
+    engine.dropFoodAt(120, 18, 'leaf');
+
+    expect(engine.nectarPct).toBe(50);
+    expect(engine.seedsPct).toBe(50);
+    expect(engine.proteinPct).toBe(50);
+    expect(engine.fungusBiomassPct).toBe(50);
+
+    // Simulate a forager delivering honeydew directly into Granary
+    const granary = engine.chambers.find((c) => c.kind === 'granary')!;
+    const worker = engine.ants.find((a) => a.caste === 'minor')!;
+    worker.task = 'returning_food';
+    worker.carrying = 'honeydew';
+    worker.x = granary.x;
+    worker.y = engine.findFloorY(granary.x, granary.y) - 1.0;
+
+    const nectarBeforeDelivery = engine.nectarPct;
+    engine.step(0.04, 1);
+
+    expect(engine.nectarPct).toBeGreaterThan(nectarBeforeDelivery);
+    expect(worker.carrying).toBe('none');
+  });
+
+  it('gates Queen egg-laying on queen.crop and queenVitality rather than global nectarPct', () => {
+    const engine = new AntColonyEngine(BASE_CONFIG, false, 1402);
+    const queen = engine.ants.find((a) => a.caste === 'queen')!;
+    expect(queen).toBeDefined();
+
+    // Remove other ants so nurses cannot feed the Queen during the starvation check
+    engine.ants = [queen];
+    engine.brood = [];
+    engine.nectarPct = 95; // Global nectar is high, but Queen crop is depleted
+    queen.crop = 0.2;
+    engine.queenVitality = 95;
+
+    for (let i = 0; i < 200; i++) {
+      engine.step(0.04, 4);
+    }
+    expect(engine.brood.length).toBe(0);
+
+    // Now replenish Queen crop -> Queen lays eggs and consumes crop
+    queen.crop = 0.92;
+    engine.queenVitality = 98;
+    const cropBeforeLay = queen.crop;
+
+    for (let i = 0; i < 200; i++) {
+      engine.step(0.04, 4);
+      if (engine.brood.length > 0) break;
+    }
+    expect(engine.brood.length).toBeGreaterThan(0);
+    expect(queen.crop).toBeLessThan(cropBeforeLay);
+  });
+});

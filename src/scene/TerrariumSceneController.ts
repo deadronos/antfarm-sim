@@ -26,6 +26,7 @@ import {
 import { buildTerrariumEnclosure, TerrariumEnclosure } from './terrariumProps';
 
 const MAX_BROOD = 64;
+const MAX_WASTE = 48;
 const MAX_FOOD = 64;
 const MAX_PARTICLES = 240;
 
@@ -107,6 +108,9 @@ export class TerrariumSceneController {
   private readonly broodGeo: THREE.CapsuleGeometry;
   private readonly broodMat: THREE.MeshPhysicalMaterial;
   private readonly broodInst: THREE.InstancedMesh;
+  private readonly wasteGeo: THREE.CapsuleGeometry;
+  private readonly wasteMat: THREE.MeshStandardMaterial;
+  private readonly wasteInst: THREE.InstancedMesh;
   private readonly foodGeo: THREE.SphereGeometry;
   private readonly foodMat: THREE.MeshPhysicalMaterial;
   private readonly foodInst: THREE.InstancedMesh;
@@ -407,6 +411,17 @@ export class TerrariumSceneController {
     this.broodInst = new THREE.InstancedMesh(this.broodGeo, this.broodMat, MAX_BROOD);
     terrariumGroup.add(this.broodInst);
 
+    // 5b. Instanced organic waste / deceased ants for necrophoresis
+    this.wasteGeo = new THREE.CapsuleGeometry(0.062, 0.13, 5, 8);
+    this.wasteGeo.rotateZ(Math.PI / 2);
+    this.wasteMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.78,
+      metalness: 0.05,
+    });
+    this.wasteInst = new THREE.InstancedMesh(this.wasteGeo, this.wasteMat, MAX_WASTE);
+    terrariumGroup.add(this.wasteInst);
+
     // 6. Instanced food drops
     this.foodGeo = new THREE.SphereGeometry(0.24, 14, 12);
     this.foodMat = new THREE.MeshPhysicalMaterial({
@@ -531,6 +546,9 @@ export class TerrariumSceneController {
     this.broodInst.dispose();
     this.broodGeo.dispose();
     this.broodMat.dispose();
+    this.wasteInst.dispose();
+    this.wasteGeo.dispose();
+    this.wasteMat.dispose();
     this.foodInst.dispose();
     this.foodGeo.dispose();
     this.foodMat.dispose();
@@ -935,6 +953,26 @@ export class TerrariumSceneController {
     this.broodInst.count = bIdx;
     this.broodInst.instanceMatrix.needsUpdate = true;
     if (this.broodInst.instanceColor) this.broodInst.instanceColor.needsUpdate = true;
+
+    // Waste / deceased ants (necrophoresis)
+    let wIdx = 0;
+    for (let i = 0; i < eng.wasteItems.length && wIdx < MAX_WASTE; i++) {
+      const w = eng.wasteItems[i];
+      if (w.carriedByAntId !== null) continue;
+      gridToWorldOut(w.x, w.y, w.z, posTmp);
+      dummy.position.copy(posTmp);
+      dummy.rotation.set(0.3, (w.id % 9) * 0.45, (w.id % 6) * 0.3);
+      const decayScale = Math.max(0.45, 1 - w.decay * 0.55);
+      dummy.scale.setScalar(decayScale);
+      dummy.updateMatrix();
+      this.wasteInst.setMatrixAt(wIdx, dummy.matrix);
+      colorTmp.setHex(w.inCompost ? 0x3b3129 : 0x524236);
+      this.wasteInst.setColorAt(wIdx, colorTmp);
+      wIdx++;
+    }
+    this.wasteInst.count = wIdx;
+    this.wasteInst.instanceMatrix.needsUpdate = true;
+    if (this.wasteInst.instanceColor) this.wasteInst.instanceColor.needsUpdate = true;
 
     // Food drops
     const fCount = Math.min(eng.foodDrops.length, MAX_FOOD);

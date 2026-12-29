@@ -16,6 +16,7 @@ export type AntTask =
   | 'digging'
   | 'returning_food'
   | 'carrying_soil'
+  | 'carrying_waste'
   | 'tending_brood'
   | 'carrying_brood'
   | 'tending_fungus'
@@ -25,7 +26,15 @@ export type AntTask =
   | 'laying_eggs'
   | 'resting';
 
-export type CarryItem = 'none' | 'honeydew' | 'seed' | 'protein' | 'leaf' | 'soil' | 'brood';
+export type CarryItem =
+  | 'none'
+  | 'honeydew'
+  | 'seed'
+  | 'protein'
+  | 'leaf'
+  | 'soil'
+  | 'brood'
+  | 'waste';
 
 export interface SpeciesConfig {
   id: SpeciesId;
@@ -45,6 +54,7 @@ export interface SpeciesConfig {
   majorRatio: number;
   hasFungusGarden: boolean;
   preferredFood: FoodKind;
+  maxLifespanHours: number;
 }
 
 export interface SubstrateConfig {
@@ -115,6 +125,17 @@ export interface BroodItem {
   y: number;
   z: number;
   carriedByAntId: number | null;
+}
+
+export interface WasteItem {
+  id: number;
+  kind: 'corpse' | 'refuse';
+  x: number;
+  y: number;
+  z: number;
+  carriedByAntId: number | null;
+  inCompost: boolean;
+  decay: number; // 0..1 decomposition progress in compost sump
 }
 
 export interface SoilParticle {

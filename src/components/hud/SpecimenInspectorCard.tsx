@@ -23,6 +23,11 @@ function formatTask(task: AntTask): { text: string; badgeClass: string } {
         text: 'Mound Building',
         badgeClass: 'text-orange-200 bg-orange-500/15 border-orange-400/30',
       };
+    case 'carrying_waste':
+      return {
+        text: 'Necrophoresis',
+        badgeClass: 'text-stone-300 bg-stone-500/20 border-stone-400/35',
+      };
     case 'tending_brood':
       return {
         text: 'Brood Care',
