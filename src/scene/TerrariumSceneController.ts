@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { labAudio } from '../audio/labAudio';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
 import {
@@ -145,6 +146,7 @@ export class TerrariumSceneController {
   private readonly pointerNdc = new THREE.Vector2();
   private readonly activePointers = new Set<number>();
   private isCarving = false;
+  private tapShake = 0;
   private reducedMotion = false;
   private readonly reducedMotionQuery: MediaQueryList | null;
   private lastSubstrate = '';
@@ -581,6 +583,10 @@ export class TerrariumSceneController {
     this.state = { ...next };
   }
 
+  public triggerGlassTap(): void {
+    this.tapShake = 1.0;
+  }
+
   public applyCameraPreset(preset: CameraPreset): void {
     if (this.state.previewMode) return;
     if (preset === 'diorama') {
@@ -862,8 +868,14 @@ export class TerrariumSceneController {
       this.controls.enabled = false;
       this.isCarving = true;
       this.soilRebuildImmediate = true;
-      const rad = digBrush === 'chamber' ? 7.8 : 4.2;
-      engine.carveAt(hit.gx, hit.gy, rad, true);
+      if (digBrush === 'fill') {
+        engine.packSoilAt(hit.gx, hit.gy, 4.6);
+        labAudio.playSoilSculpt(true);
+      } else {
+        const rad = digBrush === 'chamber' ? 7.8 : 4.2;
+        engine.carveAt(hit.gx, hit.gy, rad, true);
+        labAudio.playSoilSculpt(false);
+      }
       onInteract?.();
     } else if (activeTool === 'feed') {
       engine.dropFoodAt(hit.gx, hit.gy, foodKind);
@@ -871,6 +883,7 @@ export class TerrariumSceneController {
     } else if (activeTool === 'mist') {
       this.soilRebuildImmediate = true;
       engine.mistAt(hit.gx);
+      labAudio.playMistSpray();
       onInteract?.();
     } else if (activeTool === 'inspect') {
       const found = engine.selectAntNear(hit.gx, hit.gy);
@@ -886,9 +899,14 @@ export class TerrariumSceneController {
       this.reticleMesh.visible = true;
       this.reticleMesh.position.set(hit.wx, hit.wy, WORLD_D * 0.478);
       if (this.state.activeTool === 'dig') {
-        this.reticleMat.color.setHex(0xf59e0b);
-        const s = this.state.digBrush === 'chamber' ? 1.55 : 0.85;
-        this.reticleMesh.scale.setScalar(s);
+        if (this.state.digBrush === 'fill') {
+          this.reticleMat.color.setHex(0x34d399);
+          this.reticleMesh.scale.setScalar(0.95);
+        } else {
+          this.reticleMat.color.setHex(0xf59e0b);
+          const s = this.state.digBrush === 'chamber' ? 1.55 : 0.85;
+          this.reticleMesh.scale.setScalar(s);
+        }
       } else if (this.state.activeTool === 'feed') {
         this.reticleMat.color.setHex(
           this.state.foodKind === 'leaf'
@@ -908,8 +926,14 @@ export class TerrariumSceneController {
 
     if (this.isCarving && hit) {
       this.soilRebuildImmediate = true;
-      const rad = this.state.digBrush === 'chamber' ? 6.8 : 3.8;
-      this.state.engine.carveAt(hit.gx, hit.gy, rad, false);
+      if (this.state.digBrush === 'fill') {
+        this.state.engine.packSoilAt(hit.gx, hit.gy, 4.2);
+        labAudio.playSoilSculpt(true);
+      } else {
+        const rad = this.state.digBrush === 'chamber' ? 6.8 : 3.8;
+        this.state.engine.carveAt(hit.gx, hit.gy, rad, false);
+        labAudio.playSoilSculpt(false);
+      }
       this.state.onInteract?.();
     }
   };
@@ -1116,6 +1140,23 @@ export class TerrariumSceneController {
     if (!this.reducedMotion) {
       this.dustMotes.rotation.y = now * 0.00004;
       this.dustMotes.position.y = Math.sin(now * 0.0004) * 0.12;
+    }
+
+    // Subtle glass-tap disturbance micro-shake (skipped under prefers-reduced-motion)
+    if (this.tapShake > 0.005) {
+      this.tapShake = Math.max(0, this.tapShake - realDt * 3.2);
+      if (!this.reducedMotion) {
+        const amp = this.tapShake * this.tapShake * 0.11;
+        this.enclosure.group.position.set(
+          Math.sin(now * 0.09) * amp,
+          Math.cos(now * 0.11) * amp * 0.5,
+          0
+        );
+      } else {
+        this.enclosure.group.position.set(0, 0, 0);
+      }
+    } else if (this.enclosure.group.position.x !== 0 || this.enclosure.group.position.y !== 0) {
+      this.enclosure.group.position.set(0, 0, 0);
     }
 
     this.controls.update();

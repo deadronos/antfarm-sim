@@ -3,7 +3,7 @@ import { FieldSystem } from './FieldSystem';
 import { clamp } from './math';
 import { RngFn } from './prng';
 import { TerrainGrid } from './TerrainGrid';
-import { AntCaste, AntRole, BroodItem, Chamber, SpeciesId } from './types';
+import { AntCaste, AntRole, BroodItem, Chamber, HeatingPadMode, SpeciesId } from './types';
 
 /** Q10 biological thermal scaling (Q10 = 2.1 relative to 23.5°C reference) */
 export function computeQ10ThermalFactor(temperatureC: number): number {
@@ -21,6 +21,7 @@ export interface BroodUpdateContext {
   proteinPct: number;
   moisturePct: number;
   temperatureC: number;
+  heatingPad?: HeatingPadMode;
   rng: RngFn;
   onQueenLayEgg: (cropCost: number) => void;
   onEclose: (caste: AntCaste, role: AntRole, x: number, y: number, nurseryName: string) => void;
@@ -113,7 +114,9 @@ export class BroodSystem {
       const localTemp = ctx.fields.getLocalTemperatureC(
         b.y,
         ctx.terrain.getSurfaceY(b.x),
-        ctx.temperatureC
+        ctx.temperatureC,
+        b.x,
+        ctx.heatingPad ?? 'off'
       );
       const q10 = computeQ10ThermalFactor(localTemp);
       b.progress += baseGrowthRate * q10 * dt;

@@ -1,7 +1,7 @@
 import { GRID_H, GRID_W, SUBSTRATE_MAP, SURFACE_BASE_Y } from './config';
 import { clamp } from './math';
 import { TerrainGrid } from './TerrainGrid';
-import { SubstrateId } from './types';
+import { HeatingPadMode, SubstrateId } from './types';
 
 export type PheromoneChannel = 'food' | 'home' | 'alarm' | 'brood';
 
@@ -183,13 +183,26 @@ export class FieldSystem {
   /**
    * Depth-stratified microclimate temperature (°C): upper chambers warm more during daytime
    * and cool faster at night, while deep chambers remain thermally buffered.
+   * When an optional Lab Heating Pad is active (left/right), adds a smooth lateral thermal gradient.
    */
-  public getLocalTemperatureC(gy: number, surfaceY: number, ambientTempC: number): number {
+  public getLocalTemperatureC(
+    gy: number,
+    surfaceY: number,
+    ambientTempC: number,
+    gx?: number,
+    heatingPad: HeatingPadMode = 'off'
+  ): number {
     const depthNorm = clamp((gy - surfaceY) / (GRID_H - SURFACE_BASE_Y), 0, 1);
     const deepBaseline = 22.2;
     const surfaceRadiantBias = (ambientTempC - 23.35) * 1.15;
     const surfaceEffective = ambientTempC + surfaceRadiantBias;
-    return surfaceEffective * (1 - depthNorm * 0.68) + deepBaseline * (depthNorm * 0.68);
+    let temp = surfaceEffective * (1 - depthNorm * 0.68) + deepBaseline * (depthNorm * 0.68);
+    if (heatingPad !== 'off' && gx !== undefined) {
+      const heatNorm =
+        heatingPad === 'left' ? clamp(1 - gx / GRID_W, 0, 1) : clamp(gx / GRID_W, 0, 1);
+      temp += Math.pow(heatNorm, 1.35) * 4.2;
+    }
+    return temp;
   }
 
   public applyMist(terrain: TerrainGrid, centerX: number, spread: number): void {

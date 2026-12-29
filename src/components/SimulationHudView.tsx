@@ -1,11 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { labAudio } from '../audio/labAudio';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
-import { SPECIES_MAP } from '../sim/config';
+import { GRID_W, SPECIES_MAP } from '../sim/config';
+import { evaluateMilestones } from '../sim/milestones';
 import {
   CameraPreset,
   ColonySnapshot,
   DigBrushSize,
   FoodKind,
+  HeatingPadMode,
   OverlayMode,
   SimSpeed,
   ToolMode,
@@ -47,9 +50,15 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
   const [showChamberLabels, setShowChamberLabels] = useState(true);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('diorama');
   const [cameraPresetNonce, setCameraPresetNonce] = useState(0);
+  const [tapGlassNonce, setTapGlassNonce] = useState(0);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [notebookOpen, setNotebookOpen] = useState(false);
+  const [audioEnabled, setAudioEnabled] = useState(() => labAudio.isEnabled());
   const [announcement, setAnnouncement] = useState('');
   const lastActiveSpeedRef = useRef<SimSpeed>(speed > 0 ? speed : 1);
+
+  const milestones = useMemo(() => evaluateMilestones(snapshot), [snapshot]);
+  const completedMilestones = milestones.filter((m) => m.completed).length;
 
   useEffect(() => {
     if (speed > 0) {
@@ -145,8 +154,46 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
 
   const handleGlobalMist = () => {
     engine.mistAt();
+    labAudio.playMistSpray();
     setAnnouncement(`Terrarium misted. Humidity ${snapshot.moisturePct}%.`);
     onForceRefresh();
+  };
+
+  const handleTapGlass = () => {
+    engine.triggerAlarm(GRID_W * 0.5, 42);
+    setTapGlassNonce((n) => n + 1);
+    labAudio.playGlassTap();
+    setAnnouncement('Tapped terrarium glass. Alarm pheromone pulse emitted.');
+    onForceRefresh();
+  };
+
+  const handleCycleHeatingPad = () => {
+    const order: HeatingPadMode[] = ['off', 'left', 'right'];
+    const next = order[(order.indexOf(snapshot.heatingPad) + 1) % order.length];
+    engine.setHeatingPad(next);
+    setAnnouncement(
+      next === 'off'
+        ? 'Lab heating pad turned off.'
+        : `Lab heating pad warming ${next} wall.`
+    );
+    onForceRefresh();
+  };
+
+  const handleToggleAudio = () => {
+    const next = !audioEnabled;
+    setAudioEnabled(next);
+    labAudio.setEnabled(next);
+    setAnnouncement(next ? 'Lab foley audio enabled.' : 'Lab foley audio muted.');
+  };
+
+  const handleCycleSpecimen = (dir: -1 | 1) => {
+    const next = engine.cycleSelectedAnt(dir);
+    if (next) {
+      setAnnouncement(
+        `Inspecting ${next.caste === 'queen' ? 'Royal Queen' : `${next.caste} #${next.id}`}.`
+      );
+      onForceRefresh();
+    }
   };
 
   return (
@@ -177,6 +224,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           showChamberLabels={showChamberLabels}
           cameraPreset={cameraPreset}
           cameraPresetNonce={cameraPresetNonce}
+          tapGlassNonce={tapGlassNonce}
           onInteract={onForceRefresh}
           onExitFollow={() => setCameraPreset('diorama')}
         />
@@ -236,16 +284,94 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           overlayMode={overlayMode}
           showChamberLabels={showChamberLabels}
           redLightMode={redLightMode}
+          heatingPad={snapshot.heatingPad}
+          audioEnabled={audioEnabled}
           onSelectTool={setActiveTool}
           onSelectDigBrush={setDigBrush}
           onSelectFoodKind={setFoodKind}
           onToggleOverlay={toggleOverlay}
           onToggleChamberLabels={() => setShowChamberLabels((v) => !v)}
           onToggleRedLight={() => setRedLightMode((v) => !v)}
+          onTapGlass={handleTapGlass}
+          onCycleHeatingPad={handleCycleHeatingPad}
+          onToggleAudio={handleToggleAudio}
           onGlobalMist={handleGlobalMist}
         />
 
         <CameraPresetDock cameraPreset={cameraPreset} onSelectPreset={selectPreset} />
+
+        {/* Non-Intrusive Field Notebook Research Milestones Popover */}
+        <aside className="absolute right-3.5 bottom-3.5 z-20 flex flex-col items-end gap-2">
+          {notebookOpen && (
+            <section
+              aria-label="Field Notebook Research Milestones"
+              className="w-72 rounded-xl bg-obsidian-950/92 backdrop-blur-md border border-white/15 p-3.5 shadow-2xl flex flex-col gap-2.5"
+            >
+              <header className="flex items-center justify-between pb-2 border-b border-white/10">
+                <div className="flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[16px] text-amber-400" aria-hidden="true">
+                    menu_book
+                  </span>
+                  <h2 className="font-title text-[13px] font-bold text-stone-100">
+                    Field Notebook
+                  </h2>
+                </div>
+                <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                  {completedMilestones}/{milestones.length}
+                </span>
+              </header>
+
+              <ul className="flex flex-col gap-2 max-h-60 overflow-y-auto lab-scroller pr-1">
+                {milestones.map((m) => (
+                  <li key={m.id} className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span
+                        className={`flex items-center gap-1.5 font-medium ${
+                          m.completed ? 'text-emerald-300' : 'text-stone-200'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                          {m.completed ? 'check_circle' : m.icon}
+                        </span>
+                        {m.title}
+                      </span>
+                      <span className="font-mono text-[10px] text-stone-400 tabular-nums shrink-0">
+                        {m.progressLabel}
+                      </span>
+                    </div>
+                    <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          m.completed ? 'bg-emerald-400' : 'bg-amber-400/80'
+                        }`}
+                        style={{ width: `${m.progressPct}%` }}
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <button
+            type="button"
+            aria-expanded={notebookOpen}
+            onClick={() => setNotebookOpen((v) => !v)}
+            className={`px-3 py-1.5 rounded-full backdrop-blur-md border text-[11px] font-label flex items-center gap-1.5 shadow-xl transition-colors ${
+              notebookOpen
+                ? 'bg-amber-500 text-obsidian-950 border-amber-400 font-semibold'
+                : 'bg-obsidian-900/90 border-white/15 text-stone-200 hover:bg-obsidian-800'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+              menu_book
+            </span>
+            <span>Milestones</span>
+            <span className="font-mono text-[10px] tabular-nums opacity-85">
+              {completedMilestones}/{milestones.length}
+            </span>
+          </button>
+        </aside>
 
         <SpecimenInspectorCard
           specimen={specimen}
@@ -256,6 +382,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           collapsed={inspectorCollapsed}
           onToggleCollapsed={setInspectorCollapsed}
           onToggleFollow={() => selectPreset(cameraPreset === 'follow' ? 'diorama' : 'follow')}
+          onCycleSpecimen={handleCycleSpecimen}
         />
       </main>
     </div>
