@@ -1,9 +1,20 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ColonyDashboardView } from './components/ColonyDashboardView';
-import { ColonySetupView } from './components/ColonySetupView';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { SimulationHudView } from './components/SimulationHudView';
 import { AntColonyEngine } from './sim/AntColonyEngine';
 import { ColonyConfig, ColonySnapshot, SimSpeed, ViewScreen } from './sim/types';
+
+const ColonyDashboardView = lazy(() =>
+  import('./components/ColonyDashboardView').then((m) => ({ default: m.ColonyDashboardView }))
+);
+const ColonySetupView = lazy(() =>
+  import('./components/ColonySetupView').then((m) => ({ default: m.ColonySetupView }))
+);
+
+const ViewLoadingFallback: React.FC = () => (
+  <div className="min-h-screen flex items-center justify-center bg-obsidian-950 text-stone-400 font-mono text-xs">
+    Loading laboratory module…
+  </div>
+);
 
 const DEFAULT_CONFIG: ColonyConfig = {
   colonyName: 'Oakwood Formicarium',
@@ -54,25 +65,29 @@ export const App: React.FC = () => {
 
   if (screen === 'setup') {
     return (
-      <ColonySetupView
-        config={config}
-        onChangeConfig={setConfig}
-        onLaunchYoung={() => handleLaunchColony(false)}
-        onLaunchMature={() => handleLaunchColony(true)}
-        onReturnToSim={() => setScreen('sim')}
-      />
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <ColonySetupView
+          config={config}
+          onChangeConfig={setConfig}
+          onLaunchYoung={() => handleLaunchColony(false)}
+          onLaunchMature={() => handleLaunchColony(true)}
+          onReturnToSim={() => setScreen('sim')}
+        />
+      </Suspense>
     );
   }
 
   if (screen === 'dashboard') {
     return (
-      <ColonyDashboardView
-        engine={engine}
-        snapshot={snapshot}
-        onOpenSetup={() => setScreen('setup')}
-        onOpenTerrarium={() => setScreen('sim')}
-        onForceRefresh={refreshSnapshot}
-      />
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <ColonyDashboardView
+          engine={engine}
+          snapshot={snapshot}
+          onOpenSetup={() => setScreen('setup')}
+          onOpenTerrarium={() => setScreen('sim')}
+          onForceRefresh={refreshSnapshot}
+        />
+      </Suspense>
     );
   }
 
