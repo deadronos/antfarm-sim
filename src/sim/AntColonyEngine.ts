@@ -34,12 +34,6 @@ function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.sqrt(dx * dx + dy * dy);
 }
 
-function lerpAngle(a: number, b: number, t: number): number {
-  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
-  if (diff < -Math.PI) diff += Math.PI * 2;
-  return a + diff * t;
-}
-
 export class AntColonyEngine {
   public colonyName: string;
   public speciesId: SpeciesId;

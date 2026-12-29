@@ -479,6 +479,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
         const nextSurf = buildSurfaceTerrainGeometry(eng);
         surfaceTerrainMesh.geometry.dispose();
         surfaceTerrainMesh.geometry = nextSurf;
+        enclosure.updateSurfaceProps(eng);
       }
     };
 
@@ -913,10 +914,19 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       overlayMesh.geometry.dispose();
       overlayMat.dispose();
       overlayTex.dispose();
+      interactPlane.geometry.dispose();
+      (interactPlane.material as THREE.Material).dispose();
+      reticleGeo.dispose();
+      reticleMat.dispose();
+      selectRingGeo.dispose();
+      selectRingMat.dispose();
+      broodInst.dispose();
       broodGeo.dispose();
       broodMat.dispose();
+      foodInst.dispose();
       foodGeo.dispose();
       foodMat.dispose();
+      partInst.dispose();
       partGeo.dispose();
       partMat.dispose();
       moteGeo.dispose();

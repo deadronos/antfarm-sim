@@ -152,7 +152,7 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
             <button
               type="button"
               onClick={onOpenSetup}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/12 text-stone-200 text-[13px] font-label transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/[0.12] text-stone-200 text-[13px] font-label transition-colors"
             >
               <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
                 tune
@@ -428,7 +428,7 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
                       <th className="px-5 py-2.5 text-right">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/8">
+                  <tbody className="divide-y divide-white/[0.08]">
                     <tr>
                       <td className="px-5 py-2.5 font-semibold text-stone-100">Royal Queen</td>
                       <td className="px-4 py-2.5 font-mono tabular-nums">1</td>
@@ -491,7 +491,7 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
                 {snapshot.chambers.map((ch) => (
                   <li
                     key={ch.id}
-                    className="flex items-center justify-between py-1.5 border-b border-white/8 last:border-b-0"
+                    className="flex items-center justify-between py-1.5 border-b border-white/[0.08] last:border-b-0"
                   >
                     <div className="flex flex-col">
                       <span className="text-[13px] font-semibold text-stone-100">{ch.name}</span>
@@ -519,7 +519,7 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
                 {snapshot.fieldLog.slice(0, 8).map((entry, idx) => (
                   <li
                     key={entry.id}
-                    className="pb-2 border-b border-white/8 last:border-b-0 flex flex-col gap-0.5"
+                    className="pb-2 border-b border-white/[0.08] last:border-b-0 flex flex-col gap-0.5"
                   >
                     <span
                       className={`font-mono text-[10px] tabular-nums ${

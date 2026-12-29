@@ -68,7 +68,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
           <button
             type="button"
             onClick={onReturnToSim}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/12 text-stone-200 text-[13px] font-label transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/[0.12] text-stone-200 text-[13px] font-label transition-colors"
           >
             <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
               arrow_back
@@ -92,7 +92,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
             </p>
           </div>
 
-          <div className="rounded-xl bg-obsidian-900 border border-white/12 overflow-hidden flex flex-col shadow-2xl">
+          <div className="rounded-xl bg-obsidian-900 border border-white/[0.12] overflow-hidden flex flex-col shadow-2xl">
             <div className="relative h-[440px]">
               <Terrarium3D
                 engine={previewEngine}
@@ -109,7 +109,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
               />
 
               <div className="absolute top-3.5 left-3.5 flex flex-wrap items-center gap-2 pointer-events-none">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-obsidian-950/80 backdrop-blur-md border border-white/12 font-mono text-[11px] text-stone-200 tabular-nums">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-obsidian-950/80 backdrop-blur-md border border-white/[0.12] font-mono text-[11px] text-stone-200 tabular-nums">
                   <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   {selectedSubstrate.badgeText}
                 </span>
@@ -188,7 +188,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                       aria-pressed={active}
                       className={`text-left rounded-lg border p-3 flex flex-col gap-1 transition-colors ${
                         active
-                          ? 'bg-amber-500/12 border-amber-400/70'
+                          ? 'bg-amber-500/[0.12] border-amber-400/70'
                           : 'bg-obsidian-950/50 border-white/10 hover:border-white/25'
                       }`}
                     >
