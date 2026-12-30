@@ -75,6 +75,8 @@ export class TerrainGrid {
 
   public soilDirty = true;
   public surfaceDirty = true;
+  public grainsDirty = true;
+  public grainColorsDirty = true;
   public terrainVersion = 1;
   public excavatedCells = 0;
 
@@ -98,6 +100,8 @@ export class TerrainGrid {
     this.chunkDirty.fill(1);
     this.soilDirty = true;
     this.surfaceDirty = true;
+    this.grainsDirty = true;
+    this.grainColorsDirty = true;
   }
 
   public markRegionDirty(
@@ -524,6 +528,8 @@ export class TerrainGrid {
       });
       floorGrains++;
     }
+    this.grainsDirty = true;
+    this.grainColorsDirty = true;
   }
 
   /** Spawn fine physically-simulated falling/rolling sand grains in 3D */
@@ -561,11 +567,16 @@ export class TerrainGrid {
         this.grainCursor = (this.grainCursor + 1) % MAX_FINE_GRAINS;
       }
     }
+    if (count > 0) {
+      this.grainsDirty = true;
+      this.grainColorsDirty = true;
+    }
   }
 
   /** Wake any resting fine grains near a carved/disturbed 3D region so they physically fall! */
   public wakeGrainsNear(cx: number, cy: number, cz: number, radius: number): void {
     const r2 = radius * radius;
+    let woke = false;
     for (let i = 0; i < this.grains.length; i++) {
       const g = this.grains[i];
       if (g.active) continue;
@@ -575,7 +586,11 @@ export class TerrainGrid {
       if (dx * dx + dy * dy + dz * dz <= r2) {
         g.active = true;
         g.vy = Math.max(g.vy, 0.5);
+        woke = true;
       }
+    }
+    if (woke) {
+      this.grainsDirty = true;
     }
   }
 
@@ -692,12 +707,15 @@ export class TerrainGrid {
   public stepFineGrains(dt: number, rng: RngFn): void {
     const gravity = 28.0;
     const totalDt = Math.min(dt, 0.04);
+    if (totalDt <= 0) return;
     const subDt = totalDt * 0.5;
     const drag = Math.exp(-1.1 * subDt);
+    let anyMoved = false;
 
     for (let i = 0; i < this.grains.length; i++) {
       const g = this.grains[i];
       if (!g.active) continue;
+      anyMoved = true;
       g.age += totalDt;
 
       for (let sub = 0; sub < 2 && g.active; sub++) {
@@ -778,6 +796,10 @@ export class TerrainGrid {
           g.y = ny;
         }
       }
+    }
+
+    if (anyMoved) {
+      this.grainsDirty = true;
     }
   }
 
