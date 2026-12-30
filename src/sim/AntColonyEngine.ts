@@ -338,14 +338,14 @@ export class AntColonyEngine {
     const spec = SPECIES_MAP[this.speciesId];
     const behaviorCtx = this.createBehaviorContext();
 
-    // 1. Spawn Royal Queen on the 3D Royal Chamber floor
+    // 1. Spawn Royal Queen firmly grounded on the 3D Royal Chamber floor
     const queenFloorY = this.terrain.findFloorY(queenChamber.x, queenChamber.y, queenChamber.z);
     const queen = createAnt(
       this.nextAntId++,
       'queen',
       'queen',
       queenChamber.x,
-      queenFloorY - 1.0,
+      queenFloorY - 0.38,
       queenChamber.z,
       this.rng
     );

@@ -233,8 +233,8 @@ export class TerrainGrid {
     };
     // Central 3D branching hub
     const antechamber = { x: cxMid - 1, y: 24, z: 33 };
-    // Royal Chamber hugs front glass (z=53) so Queen is clearly visible through front glass!
-    const queenPos = { x: 35, y: 45, z: 53 };
+    // Royal Chamber hugs front glass (z=51) with a clean viewing window and solid earthen floor cushion
+    const queenPos = { x: 36, y: 43, z: 51 };
     // Brood Nursery near front-right glass (x=66, z=48)
     const nurseryPos = { x: 65, y: 36, z: 48 };
     // Granary Vault near left glass wall (x=11, z=32)
@@ -351,7 +351,7 @@ export class TerrainGrid {
     }
 
     // Carve vaulted 3D domed chambers (flat floor + arched dome ceiling!)
-    this.carveOrganicChamber3D(queenPos.x, queenPos.y, queenPos.z, 7.8 * vScale, 4.8 * vScale, 6.8 * vScale);
+    this.carveOrganicChamber3D(queenPos.x, queenPos.y, queenPos.z, 7.2 * vScale, 4.4 * vScale, 5.8 * vScale);
     this.carveOrganicChamber3D(nurseryPos.x, nurseryPos.y, nurseryPos.z, 6.8 * vScale, 4.4 * vScale, 6.4 * vScale);
     this.carveOrganicChamber3D(granaryPos.x, granaryPos.y, granaryPos.z, 6.4 * vScale, 4.2 * vScale, 6.4 * vScale);
     this.carveOrganicChamber3D(

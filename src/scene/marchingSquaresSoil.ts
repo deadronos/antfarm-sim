@@ -187,12 +187,18 @@ export class ChunkedVolumetricSoil {
   private readonly chunkMeshes: Array<THREE.Mesh | null> = new Array(TOTAL_CHUNKS).fill(null);
   private readonly ghostChunkMeshes: Array<THREE.Mesh | null> = new Array(TOTAL_CHUNKS).fill(null);
 
-  // 4 Outer Glass-Face Cross-Section Caps + Dynamic Cutaway Slice Cap
+  // 4 Outer Glass-Face Cross-Section Caps + Dynamic Cutaway Slice Cap + Ghost Front Shell Caps
   private readonly capFront: GlassCrossSectionCap;
   private readonly capBack: GlassCrossSectionCap;
   private readonly capLeft: GlassCrossSectionCap;
   private readonly capRight: GlassCrossSectionCap;
   private readonly capSlice: GlassCrossSectionCap;
+  private readonly ghostCapFrontMat: THREE.MeshBasicMaterial;
+  private readonly ghostCapLeftMat: THREE.MeshBasicMaterial;
+  private readonly ghostCapRightMat: THREE.MeshBasicMaterial;
+  private readonly ghostCapFront: THREE.Mesh;
+  private readonly ghostCapLeft: THREE.Mesh;
+  private readonly ghostCapRight: THREE.Mesh;
 
   // GPU-Instanced Fine Sand Grains (up to 4,200 physical micro-grains!)
   private readonly grainGeo: THREE.DodecahedronGeometry;
@@ -217,20 +223,21 @@ export class ChunkedVolumetricSoil {
 
   constructor() {
     this.soilMat = createGranularSoilMaterial(this.sliceClipPlane);
-    // Crisp high-contrast X-Ray glass-earth material for the sliced-away front volume (100% - slice%)
+    // Crisp warm-amber frosted X-Ray earth material for the sliced-away front volume (100% - slice%)
+    // Makes tunnel floors, chamber domes & topsoil clearly visible around front ants!
     this.ghostSoilMat = new THREE.MeshPhysicalMaterial({
-      color: 0xdbeafe,
-      emissive: 0x38bdf8,
-      emissiveIntensity: 0.22,
+      color: 0xe6cdb0,
+      emissive: 0x8b643c,
+      emissiveIntensity: 0.24,
       vertexColors: true,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.44,
       depthWrite: false,
-      roughness: 0.28,
-      metalness: 0.05,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.15,
-      envMapIntensity: 0.75,
+      roughness: 0.42,
+      metalness: 0.02,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.22,
+      envMapIntensity: 0.45,
       side: THREE.DoubleSide,
       clippingPlanes: [this.invSliceClipPlane],
     });
@@ -303,6 +310,48 @@ export class ChunkedVolumetricSoil {
     );
     this.capSlice.mesh.visible = false;
     this.group.add(this.capSlice.mesh);
+
+    // Subtle translucent ghost outer-wall earth caps for the sliced-away front (100% - slice%)
+    // so the front soil volume reads as translucent glass-earth instead of an empty void!
+    this.ghostCapFrontMat = new THREE.MeshBasicMaterial({
+      map: this.capFront.texture,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    this.ghostCapFront = new THREE.Mesh(this.capFront.geo, this.ghostCapFrontMat);
+    this.ghostCapFront.position.copy(this.capFront.mesh.position);
+    this.ghostCapFront.renderOrder = 9;
+    this.ghostGroup.add(this.ghostCapFront);
+
+    this.ghostCapLeftMat = new THREE.MeshBasicMaterial({
+      map: this.capLeft.texture,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      clippingPlanes: [this.invSliceClipPlane],
+    });
+    this.ghostCapLeft = new THREE.Mesh(this.capLeft.geo, this.ghostCapLeftMat);
+    this.ghostCapLeft.rotation.copy(this.capLeft.mesh.rotation);
+    this.ghostCapLeft.position.copy(this.capLeft.mesh.position);
+    this.ghostCapLeft.renderOrder = 9;
+    this.ghostGroup.add(this.ghostCapLeft);
+
+    this.ghostCapRightMat = new THREE.MeshBasicMaterial({
+      map: this.capRight.texture,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      clippingPlanes: [this.invSliceClipPlane],
+    });
+    this.ghostCapRight = new THREE.Mesh(this.capRight.geo, this.ghostCapRightMat);
+    this.ghostCapRight.rotation.copy(this.capRight.mesh.rotation);
+    this.ghostCapRight.position.copy(this.capRight.mesh.position);
+    this.ghostCapRight.renderOrder = 9;
+    this.ghostGroup.add(this.ghostCapRight);
 
     // Fine 3D mineral sand grains instanced mesh (visible in both solid & ghostly cutaway front!)
     this.grainGeo = new THREE.DodecahedronGeometry(0.036, 0);
@@ -701,6 +750,9 @@ export class ChunkedVolumetricSoil {
     this.capLeft.dispose();
     this.capRight.dispose();
     this.capSlice.dispose();
+    this.ghostCapFrontMat.dispose();
+    this.ghostCapLeftMat.dispose();
+    this.ghostCapRightMat.dispose();
     this.grainGeo.dispose();
     this.grainMat.dispose();
   }
@@ -712,12 +764,12 @@ export class ChunkedVolumetricSoil {
  */
 class GlassCrossSectionCap {
   public readonly mesh: THREE.Mesh;
+  public readonly texture: THREE.CanvasTexture;
+  public readonly geo: THREE.PlaneGeometry;
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly img: ImageData;
-  private readonly texture: THREE.CanvasTexture;
   private readonly mat: THREE.MeshStandardMaterial;
-  private readonly geo: THREE.PlaneGeometry;
   private readonly grainSeed: Uint8Array;
 
   constructor(

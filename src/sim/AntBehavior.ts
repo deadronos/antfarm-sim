@@ -344,14 +344,14 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
     return true;
   }
 
-  // Queen paces regally across the 3D Royal Chamber floor
+  // Queen paces regally firmly grounded on the 3D Royal Chamber floor
   if (ant.caste === 'queen') {
     const qc = ctx.chambers[0];
     ant.stateTimer -= dt;
     if (ant.stateTimer <= 0) {
-      ant.targetX = clamp(qc.x + (ctx.rng() - 0.5) * 6.5, 3, GRID_W - 4);
-      ant.targetZ = clamp(qc.z + (ctx.rng() - 0.5) * 5.0, 3, GRID_D - 4);
-      ant.targetY = ctx.terrain.findFloorY(ant.targetX, qc.y, ant.targetZ) - 1.0;
+      ant.targetX = clamp(qc.x + (ctx.rng() - 0.5) * 5.5, 3, GRID_W - 4);
+      ant.targetZ = clamp(qc.z + (ctx.rng() - 0.5) * 4.2, 3, GRID_D - 4);
+      ant.targetY = ctx.terrain.findFloorY(ant.targetX, qc.y, ant.targetZ) - 0.38;
       ant.stateTimer = 5 + ctx.rng() * 7;
     }
     const dx = ant.targetX - ant.x;
@@ -361,7 +361,7 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       const spd = 1.2 * dt;
       const nx = ant.x + (dx / dXZ) * spd;
       const nz = ant.z + (dz / dXZ) * spd;
-      const ny = ctx.terrain.findFloorY(nx, qc.y, nz) - 1.0;
+      const ny = ctx.terrain.findFloorY(nx, qc.y, nz) - 0.38;
       if (ctx.terrain.isAir(nx, ny, nz)) {
         const moved = dist3(ant.x, ant.y, ant.z, nx, ny, nz);
         if (moved > 1e-4) {
@@ -383,7 +383,7 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
         ant.speedNorm = 0.04;
       }
     } else {
-      const restY = ctx.terrain.findFloorY(ant.x, ant.y, ant.z) - 1.0;
+      const restY = ctx.terrain.findFloorY(ant.x, ant.y, ant.z) - 0.38;
       ant.y += (restY - ant.y) * Math.min(1, dt * 6);
       ant.speedNorm = 0.04;
     }
