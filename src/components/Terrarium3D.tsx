@@ -52,8 +52,6 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
   onInteract,
   onExitFollow,
 }) => {
-  // TODO(merge): forward clipFrontEntities into latestPropsRef & nextState once TerrariumSceneState includes it
-  void clipFrontEntities;
   const containerRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<TerrariumSceneController | null>(null);
   const [chamberPins, setChamberPins] = useState<ProjectedChamberPin[]>([]);
@@ -79,6 +77,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
     cameraPreset,
     cutawaySlice,
     xrayEarth,
+    clipFrontEntities,
     previewMode,
     onInteract,
     onExitFollow,
@@ -117,6 +116,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
     cameraPreset,
     cutawaySlice,
     xrayEarth,
+    clipFrontEntities,
     previewMode,
     onInteract,
     onExitFollow,
