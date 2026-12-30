@@ -517,15 +517,19 @@ export class ChunkedVolumetricSoil {
       }
     }
 
-    const allOuterDirty =
-      this.capDirtyFront && this.capDirtyBack && this.capDirtyLeft && this.capDirtyRight;
-    if (allOuterDirty && (subChanged || forceAll || immediate || anyChunkRebuilt)) {
+    const allVisibleCapsDirty =
+      this.capDirtyFront &&
+      this.capDirtyBack &&
+      this.capDirtyLeft &&
+      this.capDirtyRight &&
+      (!isSliced || this.capDirtySlice);
+    if (allVisibleCapsDirty && (subChanged || forceAll || immediate || anyChunkRebuilt)) {
       this.moistureCapPending = false;
       this.lastMoistureCapPaintMs = nowMs;
     }
 
     if (engine.fields.moistureDirty) {
-      if (subChanged || forceAll || immediate || allOuterDirty) {
+      if (subChanged || forceAll || immediate || allVisibleCapsDirty) {
         this.markAllCapsDirty();
         this.moistureCapPending = false;
         this.lastMoistureCapPaintMs = nowMs;
@@ -556,14 +560,14 @@ export class ChunkedVolumetricSoil {
   }
 
   /** Sync all fine physically-simulated 3D sand grains to the GPU InstancedMesh */
-  public syncFineGrains(engine: AntColonyEngine): void {
+  public syncFineGrains(engine: AntColonyEngine, forceColors = false): void {
     const terrain = engine.terrain;
     const grains = terrain.grains;
     const count = Math.min(grains.length, MAX_FINE_GRAINS);
     const dummy = this.grainDummy;
     const pos = this.grainPosTmp;
     const col = this.grainColorTmp;
-    const updateColors = !this.grainsInitialized || terrain.grainColorsDirty;
+    const updateColors = !this.grainsInitialized || forceColors || terrain.grainColorsDirty;
 
     for (let i = 0; i < count; i++) {
       const g = grains[i];

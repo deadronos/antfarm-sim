@@ -950,6 +950,25 @@ export class AntColonyEngine {
     if (this.fieldLog.length > 20) this.fieldLog.pop();
   }
 
+  /**
+   * Advance the simulation across an arbitrary wall-clock interval (e.g. background Dashboard tick)
+   * using bounded substeps below `step()`'s 0.045s per-tick clamp so time progresses at true speed.
+   */
+  public stepBounded(
+    elapsedSec: number,
+    speed: number,
+    maxElapsedSec = 0.25,
+    maxSubstepSec = 0.044
+  ): void {
+    if (speed <= 0) return;
+    let remaining = Math.min(maxElapsedSec, Math.max(0, elapsedSec));
+    while (remaining > 1e-6) {
+      const stepDt = Math.min(remaining, maxSubstepSec);
+      this.step(stepDt, speed);
+      remaining -= stepDt;
+    }
+  }
+
   /** Main simulation tick */
   public step(realDt: number, speed: number): void {
     this.updateParticles(realDt);

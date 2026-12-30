@@ -1054,7 +1054,7 @@ export class TerrariumSceneController {
 
     // 2b. Sync 4,200 fine physically-simulated 3D sand grains to GPU only when dirty
     if (!this.grainsSyncedOnce || eng.terrain.grainsDirty || eng.terrain.grainColorsDirty) {
-      this.volumetricSoil.syncFineGrains(eng);
+      this.volumetricSoil.syncFineGrains(eng, !this.grainsSyncedOnce);
       this.grainsSyncedOnce = true;
     }
 

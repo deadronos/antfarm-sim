@@ -31,8 +31,6 @@ const DEFAULT_CONFIG: ColonyConfig = {
 
 const DASHBOARD_TICK_MS = 220;
 const MAX_DASHBOARD_ELAPSED_S = 0.25;
-// Slightly below AntColonyEngine.step's 0.045s internal realDt clamp so substeps never lose time
-const MAX_SIM_SUBSTEP_S = 0.044;
 
 export const App: React.FC = () => {
   const [screen, setScreen] = useState<ViewScreen>('sim');
@@ -66,12 +64,7 @@ export const App: React.FC = () => {
       lastTickMs = now;
 
       if (screen === 'dashboard' && speed > 0) {
-        let remaining = elapsedSec;
-        while (remaining > 1e-6) {
-          const stepDt = Math.min(remaining, MAX_SIM_SUBSTEP_S);
-          engine.step(stepDt, speed);
-          remaining -= stepDt;
-        }
+        engine.stepBounded(elapsedSec, speed, MAX_DASHBOARD_ELAPSED_S);
       }
       setSnapshot(engine.getSnapshot());
     }, DASHBOARD_TICK_MS);
