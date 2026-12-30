@@ -181,7 +181,8 @@ export class TerrariumSceneController {
     const width = container.clientWidth || 960;
     const height = container.clientHeight || 600;
 
-    this.camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 140);
+    // Near=0.5 / Far=95 gives ~5x higher 24-bit depth buffer precision to eliminate grazing Z-fighting
+    this.camera = new THREE.PerspectiveCamera(36, width / height, 0.5, 95);
     // Rich 3/4 isometric studio view showcasing the full 3D glass container
     this.camera.position.set(
       previewMode ? 12.5 : 11.8,
@@ -246,7 +247,8 @@ export class TerrariumSceneController {
     this.sunLight.shadow.camera.right = 13;
     this.sunLight.shadow.camera.top = 12;
     this.sunLight.shadow.camera.bottom = -12;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.04;
     this.scene.add(this.sunLight);
 
     this.rimLight = new THREE.DirectionalLight(0xc2d8ff, 0.7);

@@ -154,15 +154,15 @@ export function createGranularSoilMaterial(clipPlane: THREE.Plane): THREE.MeshSt
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        // Distance-attenuated 3D smooth granular micro-relief bump (zero camera-motion shimmer!)
+        // Distance-attenuated 3D smooth granular micro-relief bump (clamped for ANGLE/D3D11 stability!)
         float camDist = length(vViewPosition);
-        float bumpFade = clamp(1.0 - (camDist - 5.0) / 18.0, 0.15, 0.65);
+        float bumpFade = clamp(1.0 - (camDist - 5.0) / 16.0, 0.12, 0.55);
         float hGrain = soilGrainNoise(vSoilWorldPos * 32.0) * 0.72 + soilGrainNoise(vSoilWorldPos * 74.0) * 0.28;
         vec3 dPosX = dFdx(vSoilWorldPos);
         vec3 dPosY = dFdy(vSoilWorldPos);
-        float dHX = dFdx(hGrain);
-        float dHY = dFdy(hGrain);
-        vec3 grainPerturb = normalize(normal - (dPosX * dHX + dPosY * dHY) * 2.8);
+        float dHX = clamp(dFdx(hGrain), -0.22, 0.22);
+        float dHY = clamp(dFdy(hGrain), -0.22, 0.22);
+        vec3 grainPerturb = normalize(normal - (dPosX * dHX + dPosY * dHY) * 2.4);
         normal = normalize(mix(normal, grainPerturb, bumpFade));
         `
       );
@@ -258,9 +258,9 @@ export class ChunkedVolumetricSoil {
     this.sliceFrame.renderOrder = 12;
     this.group.add(this.sliceFrame);
 
-    // Build 4 outer glass-wall cross-section caps (4 px/cell high-res) + dynamic Z-slice cap
+    // Build 4 outer glass-wall cross-section caps (4 px/cell high-res, corner-trimmed to avoid corner Z-fighting)
     this.capFront = new GlassCrossSectionCap(
-      WORLD_W,
+      WORLD_W - 0.035,
       WORLD_H,
       GRID_W * 4,
       GRID_H * 4,
@@ -270,7 +270,7 @@ export class ChunkedVolumetricSoil {
     this.group.add(this.capFront.mesh);
 
     this.capBack = new GlassCrossSectionCap(
-      WORLD_W,
+      WORLD_W - 0.035,
       WORLD_H,
       GRID_W * 4,
       GRID_H * 4,
@@ -281,7 +281,7 @@ export class ChunkedVolumetricSoil {
     this.group.add(this.capBack.mesh);
 
     this.capLeft = new GlassCrossSectionCap(
-      WORLD_D,
+      WORLD_D - 0.035,
       WORLD_H,
       GRID_D * 4,
       GRID_H * 4,
@@ -292,7 +292,7 @@ export class ChunkedVolumetricSoil {
     this.group.add(this.capLeft.mesh);
 
     this.capRight = new GlassCrossSectionCap(
-      WORLD_D,
+      WORLD_D - 0.035,
       WORLD_H,
       GRID_D * 4,
       GRID_H * 4,
@@ -303,7 +303,7 @@ export class ChunkedVolumetricSoil {
     this.group.add(this.capRight.mesh);
 
     this.capSlice = new GlassCrossSectionCap(
-      WORLD_W,
+      WORLD_W - 0.035,
       WORLD_H,
       GRID_W * 4,
       GRID_H * 4,
@@ -377,7 +377,8 @@ export class ChunkedVolumetricSoil {
 
     const cutWorldZ = (clampedSlice - 0.5) * WORLD_D;
     this.sliceClipPlane.constant = clampedSlice >= 0.995 ? WORLD_D * 0.6 : cutWorldZ;
-    this.invSliceClipPlane.constant = -cutWorldZ;
+    // Slight 0.018 separation between solid cut plane and ghost front volume prevents cutaway Z-fighting
+    this.invSliceClipPlane.constant = -(cutWorldZ + 0.018);
 
     if (xrayChanged) {
       this.soilMat.transparent = xray;
@@ -405,8 +406,8 @@ export class ChunkedVolumetricSoil {
     }
 
     if (isSliced && !xray) {
-      this.capSlice.mesh.position.set(0, 0, cutWorldZ - 0.01);
-      this.sliceFrame.position.set(0, 0, cutWorldZ + 0.005);
+      this.capSlice.mesh.position.set(0, 0, cutWorldZ - 0.02);
+      this.sliceFrame.position.set(0, 0, cutWorldZ + 0.01);
       if (sliceChanged || xrayChanged || this.capsDirty) {
         const sliceGz = clamp(Math.floor(clampedSlice * (GRID_D - 1)), 1, GRID_D - 2);
         this.capSlice.paintZSlice(engine, sliceGz, false);
@@ -594,9 +595,11 @@ export class ChunkedVolumetricSoil {
             const gy = y + oa[1] + (ob[1] - oa[1]) * t;
             const gz = z + oa[2] + (ob[2] - oa[2]) * t;
 
-            evX[e] = gx * sx - halfW;
+            // Clamp Marching Cubes vertices strictly inside outer glass cross-section caps
+            // (cap planes sit at ±(halfW - 0.015) and ±(halfD - 0.015)) -> zero coplanar Z-fighting!
+            evX[e] = clamp(gx * sx - halfW, -halfW + 0.024, halfW - 0.024);
             evY[e] = halfH - gy * sy;
-            evZ[e] = gz * sz - halfD;
+            evZ[e] = clamp(gz * sz - halfD, -halfD + 0.024, halfD - 0.024);
 
             const [nax, nay, naz] = sampleGrad(x + oa[0], y + oa[1], z + oa[2]);
             const [nbx, nby, nbz] = sampleGrad(x + ob[0], y + ob[1], z + ob[2]);
@@ -821,6 +824,9 @@ class GlassCrossSectionCap {
       roughness: 0.9,
       metalness: 0.02,
       side: THREE.FrontSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
       clippingPlanes: clipPlane ? [clipPlane] : [],
     });
 
