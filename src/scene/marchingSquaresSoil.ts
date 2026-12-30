@@ -181,8 +181,9 @@ export class ChunkedVolumetricSoil {
   public readonly invSliceClipPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -WORLD_D * 0.55);
 
   private readonly soilMat: THREE.MeshStandardMaterial;
-  private readonly ghostSoilMat: THREE.MeshStandardMaterial;
+  private readonly ghostSoilMat: THREE.MeshPhysicalMaterial;
   private readonly ghostGroup = new THREE.Group();
+  private readonly sliceFrame: THREE.LineSegments;
   private readonly chunkMeshes: Array<THREE.Mesh | null> = new Array(TOTAL_CHUNKS).fill(null);
   private readonly ghostChunkMeshes: Array<THREE.Mesh | null> = new Array(TOTAL_CHUNKS).fill(null);
 
@@ -216,20 +217,38 @@ export class ChunkedVolumetricSoil {
 
   constructor() {
     this.soilMat = createGranularSoilMaterial(this.sliceClipPlane);
-    this.ghostSoilMat = new THREE.MeshStandardMaterial({
+    // Crisp high-contrast X-Ray glass-earth material for the sliced-away front volume (100% - slice%)
+    this.ghostSoilMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdbeafe,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.22,
       vertexColors: true,
       transparent: true,
-      opacity: 0.16,
+      opacity: 0.34,
       depthWrite: false,
-      roughness: 0.72,
-      metalness: 0.0,
-      envMapIntensity: 0.25,
+      roughness: 0.28,
+      metalness: 0.05,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.15,
+      envMapIntensity: 0.75,
       side: THREE.DoubleSide,
       clippingPlanes: [this.invSliceClipPlane],
     });
     this.ghostGroup.visible = false;
-    this.ghostGroup.renderOrder = 8;
+    this.ghostGroup.renderOrder = 10;
     this.group.add(this.ghostGroup);
+
+    // Subtle scientific amber laser-frame marking the active 3D cutaway plane
+    const frameGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(WORLD_W, WORLD_H));
+    const frameMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.65,
+    });
+    this.sliceFrame = new THREE.LineSegments(frameGeo, frameMat);
+    this.sliceFrame.visible = false;
+    this.sliceFrame.renderOrder = 12;
+    this.group.add(this.sliceFrame);
 
     // Build 4 outer glass-wall cross-section caps (4 px/cell high-res) + dynamic Z-slice cap
     this.capFront = new GlassCrossSectionCap(
@@ -320,6 +339,7 @@ export class ChunkedVolumetricSoil {
 
     const isSliced = clampedSlice < 0.992;
     this.ghostGroup.visible = !xray && isSliced;
+    this.sliceFrame.visible = !xray && isSliced;
     this.capFront.mesh.visible = !xray && !isSliced;
     this.capBack.mesh.visible = !xray;
     this.capLeft.mesh.visible = !xray;
@@ -328,6 +348,7 @@ export class ChunkedVolumetricSoil {
 
     if (isSliced && !xray) {
       this.capSlice.mesh.position.set(0, 0, cutWorldZ - 0.01);
+      this.sliceFrame.position.set(0, 0, cutWorldZ + 0.005);
       if (sliceChanged || xrayChanged) {
         const sliceGz = clamp(Math.floor(clampedSlice * (GRID_D - 1)), 1, GRID_D - 2);
         this.capSlice.paintZSlice(engine, sliceGz, false);
@@ -673,6 +694,8 @@ export class ChunkedVolumetricSoil {
     }
     this.soilMat.dispose();
     this.ghostSoilMat.dispose();
+    this.sliceFrame.geometry.dispose();
+    (this.sliceFrame.material as THREE.Material).dispose();
     this.capFront.dispose();
     this.capBack.dispose();
     this.capLeft.dispose();
