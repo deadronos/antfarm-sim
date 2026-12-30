@@ -52,9 +52,11 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
   const [cameraPresetNonce, setCameraPresetNonce] = useState(0);
   const [cutawaySlice, setCutawaySlice] = useState(1.0);
   const [xrayEarth, setXrayEarth] = useState(false);
+  const [clipFrontEntities, setClipFrontEntities] = useState(false);
   const [tapGlassNonce, setTapGlassNonce] = useState(0);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [notebookOpen, setNotebookOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(() => labAudio.isEnabled());
   const [announcement, setAnnouncement] = useState('');
   const lastActiveSpeedRef = useRef<SimSpeed>(speed > 0 ? speed : 1);
@@ -150,38 +152,46 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
         setActiveTool('inspect');
         setAnnouncement('Inspect tool selected.');
       } else if (key === 'p') {
-        setOverlayMode((prev) => {
-          const next = prev === 'pheromones' ? 'none' : 'pheromones';
-          setAnnouncement(next === 'pheromones' ? 'Pheromone trails enabled.' : 'Pheromone trails hidden.');
-          return next;
-        });
+        const next = overlayMode === 'pheromones' ? 'none' : 'pheromones';
+        setOverlayMode(next);
+        setAnnouncement(
+          next === 'pheromones' ? 'Pheromone trails enabled.' : 'Pheromone trails hidden.'
+        );
       } else if (key === 'm') {
-        setOverlayMode((prev) => {
-          const next = prev === 'moisture' ? 'none' : 'moisture';
-          setAnnouncement(next === 'moisture' ? 'Moisture heatmap enabled.' : 'Moisture heatmap hidden.');
-          return next;
-        });
+        const next = overlayMode === 'moisture' ? 'none' : 'moisture';
+        setOverlayMode(next);
+        setAnnouncement(
+          next === 'moisture' ? 'Moisture heatmap enabled.' : 'Moisture heatmap hidden.'
+        );
       } else if (key === 'r') {
-        setRedLightMode((prev) => {
-          setAnnouncement(!prev ? 'Red lab observation lamp enabled.' : 'Daylight lamp restored.');
-          return !prev;
-        });
+        const next = !redLightMode;
+        setRedLightMode(next);
+        setAnnouncement(next ? 'Red lab observation lamp enabled.' : 'Daylight lamp restored.');
       } else if (key === 'l') {
-        setShowChamberLabels((prev) => {
-          setAnnouncement(!prev ? 'Chamber depth pins shown.' : 'Chamber depth pins hidden.');
-          return !prev;
-        });
+        const next = !showChamberLabels;
+        setShowChamberLabels(next);
+        setAnnouncement(next ? 'Chamber depth pins shown.' : 'Chamber depth pins hidden.');
       } else if (key === 'x') {
-        setXrayEarth((prev) => {
-          setAnnouncement(!prev ? 'Translucent X-Ray earth enabled.' : 'Solid granular earth restored.');
-          return !prev;
-        });
+        const next = !xrayEarth;
+        setXrayEarth(next);
+        setAnnouncement(
+          next ? 'Translucent X-Ray earth enabled.' : 'Solid granular earth restored.'
+        );
+      } else if (e.key === '?') {
+        const next = !helpOpen;
+        setHelpOpen(next);
+        setAnnouncement(
+          next ? 'Keyboard shortcuts legend opened.' : 'Keyboard shortcuts legend closed.'
+        );
+      } else if (e.key === 'Escape' && helpOpen) {
+        setHelpOpen(false);
+        setAnnouncement('Keyboard shortcuts legend closed.');
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [speed, onChangeSpeed]);
+  }, [speed, onChangeSpeed, overlayMode, redLightMode, showChamberLabels, xrayEarth, helpOpen]);
 
   // Sync preferred food when switching species
   if (prevSpeciesId !== snapshot.speciesId) {
@@ -240,6 +250,21 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
     setAnnouncement(next ? 'Lab foley audio enabled.' : 'Lab foley audio muted.');
   };
 
+  const handleToggleNotebook = () => {
+    const next = !notebookOpen;
+    setNotebookOpen(next);
+    if (next && window.innerHeight < 760) {
+      setInspectorCollapsed(true);
+    }
+  };
+
+  const handleToggleInspectorCollapsed = (nextCollapsed: boolean) => {
+    setInspectorCollapsed(nextCollapsed);
+    if (!nextCollapsed && window.innerHeight < 760) {
+      setNotebookOpen(false);
+    }
+  };
+
   const handleCycleSpecimen = (dir: -1 | 1) => {
     const next = engine.cycleSelectedAnt(dir);
     if (next) {
@@ -280,6 +305,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           cameraPresetNonce={cameraPresetNonce}
           cutawaySlice={cutawaySlice}
           xrayEarth={xrayEarth}
+          clipFrontEntities={clipFrontEntities}
           tapGlassNonce={tapGlassNonce}
           onInteract={onForceRefresh}
           onExitFollow={handleExitFollow}
@@ -342,6 +368,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           redLightMode={redLightMode}
           heatingPad={snapshot.heatingPad}
           audioEnabled={audioEnabled}
+          helpOpen={helpOpen}
           onSelectTool={setActiveTool}
           onSelectDigBrush={setDigBrush}
           onSelectFoodKind={setFoodKind}
@@ -352,15 +379,19 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           onCycleHeatingPad={handleCycleHeatingPad}
           onToggleAudio={handleToggleAudio}
           onGlobalMist={handleGlobalMist}
+          onToggleHelp={() => setHelpOpen((v) => !v)}
+          onCloseHelp={() => setHelpOpen(false)}
         />
 
         <CameraPresetDock
           cameraPreset={cameraPreset}
           cutawaySlice={cutawaySlice}
           xrayEarth={xrayEarth}
+          clipFrontEntities={clipFrontEntities}
           onSelectPreset={selectPreset}
           onChangeCutawaySlice={setCutawaySlice}
           onToggleXrayEarth={() => setXrayEarth((v) => !v)}
+          onToggleClipFrontEntities={() => setClipFrontEntities((v) => !v)}
         />
 
         {/* Non-Intrusive Field Notebook Research Milestones Popover */}
@@ -419,7 +450,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           <button
             type="button"
             aria-expanded={notebookOpen}
-            onClick={() => setNotebookOpen((v) => !v)}
+            onClick={handleToggleNotebook}
             className={`px-3 py-1.5 rounded-full backdrop-blur-md border text-[11px] font-label flex items-center gap-1.5 shadow-xl transition-colors ${
               notebookOpen
                 ? 'bg-amber-500 text-obsidian-950 border-amber-400 font-semibold'
@@ -443,7 +474,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           trophallaxisEvents={snapshot.trophallaxisEvents}
           cameraPreset={cameraPreset}
           collapsed={inspectorCollapsed}
-          onToggleCollapsed={setInspectorCollapsed}
+          onToggleCollapsed={handleToggleInspectorCollapsed}
           onToggleFollow={() => selectPreset(cameraPreset === 'follow' ? 'diorama' : 'follow')}
           onCycleSpecimen={handleCycleSpecimen}
         />

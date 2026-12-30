@@ -9,6 +9,18 @@ const FOOD_OPTIONS: Array<{ id: FoodKind; label: string; dot: string }> = [
   { id: 'leaf', label: 'Leaf', dot: 'bg-emerald-400' },
 ];
 
+const SHORTCUT_ITEMS: Array<{ keyLabel: string; action: string }> = [
+  { keyLabel: 'Space', action: 'Pause / Resume' },
+  { keyLabel: '1–4', action: 'Tools' },
+  { keyLabel: 'P', action: 'Trails' },
+  { keyLabel: 'M', action: 'Humidity' },
+  { keyLabel: 'R', action: 'Red Lab' },
+  { keyLabel: 'L', action: 'Pins' },
+  { keyLabel: 'X', action: 'X-Ray' },
+  { keyLabel: '?', action: 'Help' },
+  { keyLabel: 'Shift+Drag / Right-Drag / Two-Finger', action: 'Orbit 3D' },
+];
+
 interface LabToolbarProps {
   activeTool: ToolMode;
   digBrush: DigBrushSize;
@@ -18,6 +30,7 @@ interface LabToolbarProps {
   redLightMode: boolean;
   heatingPad: HeatingPadMode;
   audioEnabled: boolean;
+  helpOpen: boolean;
   onSelectTool: (tool: ToolMode) => void;
   onSelectDigBrush: (brush: DigBrushSize) => void;
   onSelectFoodKind: (kind: FoodKind) => void;
@@ -28,6 +41,8 @@ interface LabToolbarProps {
   onCycleHeatingPad: () => void;
   onToggleAudio: () => void;
   onGlobalMist: () => void;
+  onToggleHelp: () => void;
+  onCloseHelp: () => void;
 }
 
 export const LabToolbar: React.FC<LabToolbarProps> = ({
@@ -39,6 +54,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
   redLightMode,
   heatingPad,
   audioEnabled,
+  helpOpen,
   onSelectTool,
   onSelectDigBrush,
   onSelectFoodKind,
@@ -49,6 +65,8 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
   onCycleHeatingPad,
   onToggleAudio,
   onGlobalMist,
+  onToggleHelp,
+  onCloseHelp,
 }) => {
   const toolbarRef = useRef<HTMLDivElement>(null);
 
@@ -104,7 +122,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
         aria-orientation="vertical"
         aria-label="Formicarium tools and overlays"
         {...({ focusgroup: 'toolbar wrap block' } as Record<string, string>)}
-        className="bg-obsidian-900/90 backdrop-blur-md border border-white/15 rounded-xl p-1.5 flex flex-col gap-1 shadow-2xl"
+        className="max-h-[calc(100vh-5.5rem)] overflow-y-auto lab-scroller bg-obsidian-900/90 backdrop-blur-md border border-white/15 rounded-xl p-1.5 flex flex-col gap-1 shadow-2xl"
       >
         <div role="group" aria-label="Interaction tools" className="flex flex-col gap-1">
           {(['dig', 'feed', 'mist', 'inspect'] as ToolMode[]).map((tool, idx) => {
@@ -264,7 +282,67 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
             </span>
           </button>
         </div>
+
+        <span
+          role="separator"
+          aria-orientation="horizontal"
+          className="w-full h-px border-t border-white/15 my-0.5"
+        />
+
+        <button
+          type="button"
+          aria-expanded={helpOpen}
+          aria-controls="lab-shortcuts-popover"
+          aria-label="Keyboard shortcuts and controls"
+          title="Keyboard shortcuts & controls (?)"
+          onClick={onToggleHelp}
+          className={`min-w-[54px] min-h-[36px] px-1.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${
+            helpOpen
+              ? 'bg-amber-500 text-obsidian-950 font-semibold'
+              : 'text-stone-300 hover:bg-white/10 hover:text-white'
+          }`}
+        >
+          <span className="font-mono text-[13px] font-bold leading-none" aria-hidden="true">
+            ?
+          </span>
+          <span className="font-label text-[10px] leading-none">Help</span>
+        </button>
       </div>
+
+      {/* Keyboard & Controls Help Popover */}
+      {helpOpen && (
+        <section
+          id="lab-shortcuts-popover"
+          aria-label="Keyboard shortcuts and controls"
+          className="w-64 max-w-[calc(100vw-6rem)] bg-obsidian-950/95 backdrop-blur-md border border-white/15 rounded-xl p-3 shadow-2xl flex flex-col gap-2"
+        >
+          <header className="flex items-center justify-between pb-1.5 border-b border-white/10">
+            <h2 className="font-title text-[12px] font-bold text-stone-100">
+              Keyboard &amp; Controls
+            </h2>
+            <button
+              type="button"
+              onClick={onCloseHelp}
+              aria-label="Close shortcuts legend"
+              className="text-stone-400 hover:text-stone-100 p-0.5 rounded transition-colors"
+            >
+              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                close
+              </span>
+            </button>
+          </header>
+          <ul className="flex flex-col gap-1.5 text-[11px]">
+            {SHORTCUT_ITEMS.map((item) => (
+              <li key={item.keyLabel} className="flex items-center justify-between gap-2">
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-amber-300">
+                  {item.keyLabel}
+                </kbd>
+                <span className="text-stone-300 text-right shrink-0">{item.action}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* Contextual Sub-Options Flyout Pill for Dig / Feed / Mist */}
       {activeTool === 'dig' && (

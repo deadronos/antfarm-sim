@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AntColonyEngine } from '../../sim/AntColonyEngine';
 import { encodeSeedCode, serializeColony } from '../../sim/persistence';
 import { ColonySnapshot } from '../../sim/types';
@@ -23,7 +23,39 @@ export const ColonyArchiveCard: React.FC<ColonyArchiveCardProps> = ({
     snapshot.seed
   );
   const [persistNotice, setPersistNotice] = useState<string | null>(null);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const resetTimerRef = useRef<number | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
+
+  const clearResetTimer = () => {
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearResetTimer, []);
+
+  const handleResetClick = () => {
+    if (!confirmingReset) {
+      setConfirmingReset(true);
+      clearResetTimer();
+      resetTimerRef.current = window.setTimeout(() => {
+        setConfirmingReset(false);
+        resetTimerRef.current = null;
+      }, 4000);
+      return;
+    }
+    clearResetTimer();
+    setConfirmingReset(false);
+    onResetAutosave();
+    setPersistNotice('Cleared autosave and reset colony.');
+  };
+
+  const handleCancelReset = () => {
+    clearResetTimer();
+    setConfirmingReset(false);
+  };
 
   const handleExportJson = () => {
     const data = serializeColony(engine);
@@ -118,19 +150,35 @@ export const ColonyArchiveCard: React.FC<ColonyArchiveCardProps> = ({
           </span>
           Import JSON
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            onResetAutosave();
-            setPersistNotice('Cleared autosave and reset colony.');
-          }}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-[12px] font-label transition-colors"
-        >
-          <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-            restart_alt
-          </span>
-          Reset Save
-        </button>
+        {confirmingReset ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleResetClick}
+              className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-2 rounded-md bg-rose-500 hover:bg-rose-400 text-obsidian-950 font-bold text-[11px] font-label transition-colors"
+            >
+              Confirm Reset?
+            </button>
+            <button
+              type="button"
+              onClick={handleCancelReset}
+              className="px-2 py-2 rounded-md bg-white/10 hover:bg-white/15 border border-white/15 text-stone-200 text-[11px] font-label transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={handleResetClick}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-[12px] font-label transition-colors"
+          >
+            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+              restart_alt
+            </span>
+            Reset Save
+          </button>
+        )}
         <input
           ref={importInputRef}
           type="file"
