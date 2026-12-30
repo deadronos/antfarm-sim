@@ -352,7 +352,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                 <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
                   eco
                 </span>
-                Young Colony (30)
+                Young Colony (33)
               </button>
               <button
                 type="button"
@@ -362,7 +362,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                   play_arrow
                 </span>
-                Mature Colony (88)
+                Mature Colony (93)
               </button>
             </footer>
           </article>
