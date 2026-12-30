@@ -80,20 +80,30 @@ export interface AntEntity {
   id: number;
   caste: AntCaste;
   role: AntRole;
-  x: number; // grid coordinates 0..GRID_W
-  y: number; // grid coordinates 0..GRID_H (0 = top sky, GRID_H = bottom)
-  z: number; // -0.42..0.42 depth within glass slice
+  x: number; // 3D grid coordinates 0..GRID_W
+  y: number; // 3D grid coordinates 0..GRID_H (0 = top sky, GRID_H = bottom)
+  z: number; // 3D grid coordinates 0..GRID_D (0 = back glass, GRID_D = front glass)
   vx: number;
   vy: number;
   vz: number;
+  /** Primary yaw/heading angle (XZ or XY projection kept for compatibility) */
   angle: number;
-  renderFlip: number; // smoothly interpolated -1..+1 roll sign to avoid vertical shaft flip snaps
-  surfaceNormalAngle: number; // smooth outward local soil normal angle (rad, pointing into air)
-  wallRoll: number; // smooth local spine roll (rad) blending floor/sloped-wall/ceiling & back-wall clinging
-  wallSlideDir: number; // +1 or -1 persistent obstacle slide side
+  /** Smooth 3D forward unit vector in grid coordinates */
+  dirX: number;
+  dirY: number;
+  dirZ: number;
+  /** Smooth 3D outward surface normal (pointing from soil into air, grid space) */
+  normX: number;
+  normY: number;
+  normZ: number;
+  renderFlip: number;
+  surfaceNormalAngle: number;
+  wallRoll: number;
+  wallSlideDir: number;
   stuckTimer: number;
   anchorX: number;
   anchorY: number;
+  anchorZ: number;
   speedNorm: number; // 0..1 for gait amplitude
   task: AntTask;
   carrying: CarryItem;
@@ -103,6 +113,7 @@ export interface AntEntity {
   ageHours: number;
   targetX: number;
   targetY: number;
+  targetZ: number;
   legPhase: number;
   antennaPhase: number;
   mandibleOpen: number; // 0..1
@@ -156,12 +167,26 @@ export interface SoilParticle {
   kind: 'soil' | 'mist' | 'nectar';
 }
 
+export interface GranularGrain {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  color: number;
+  size: number;
+  active: boolean; // true = falling/rolling physically, false = resting on soil bed
+  age: number;
+}
+
 export interface Chamber {
   id: string;
   name: string;
   kind: 'queen' | 'nursery' | 'granary' | 'compost' | 'fungus' | 'excavated';
   x: number;
   y: number;
+  z: number;
   radius: number;
   depthCm: number;
 }

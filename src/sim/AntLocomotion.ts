@@ -1,6 +1,6 @@
-import { GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP, SURFACE_BASE_Y } from './config';
+import { GRID_D, GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP, SURFACE_BASE_Y } from './config';
 import { FieldSystem } from './FieldSystem';
-import { clamp, dist, normalizeAngle, turnToward } from './math';
+import { clamp, dist3 } from './math';
 import { NavFlowFields } from './NavFlowFields';
 import { RngFn } from './prng';
 import { SpatialHash } from './SpatialHash';
@@ -19,201 +19,262 @@ export interface LocomotionContext {
   onAssignWorkerTask: (ant: AntEntity) => void;
 }
 
-const gradScratch = { gx: 0, gy: 0 };
+const gradScratch = { gx: 0, gy: 0, gz: 0 };
+const flowScratch = { dx: 0, dy: 0, dz: 0 };
+const pheroScratch = { dx: 0, dy: 0, dz: 0 };
+const sepScratch = { dx: 0, dy: 0, dz: 0 };
 
 /**
- * Smooth hysteresis roll & soil-normal surface alignment so ants walking on floors,
- * sloped tunnel walls, domed ceilings, or clinging to the back wall orient naturally
- * without 180° flip snaps.
+ * Smoothly updates the ant's 3D outward surface normal (normX, normY, normZ)
+ * pointing from solid soil into open air, so the 3D ant mesh naturally clings
+ * to floors, curved tunnel walls, vertical shafts, and vaulted ceilings in all 3D axes!
  */
-export function updateSmoothRenderFlip(ant: AntEntity, dt: number, terrain?: TerrainGrid): void {
-  let soilSideDot = Math.cos(ant.angle);
+export function updateSmoothSurfaceNormal3D(
+  ant: AntEntity,
+  dt: number,
+  terrain: TerrainGrid
+): void {
+  const surfY = terrain.getSurfaceY(ant.x, ant.z);
+  let tnx = 0;
+  let tny = -1; // grid -Y is skyward (World +Y)
+  let tnz = 0;
 
-  if (terrain) {
-    const surfY = terrain.getSurfaceY(ant.x);
-    if (ant.y <= surfY + 0.35) {
-      // Surface contour outward normal pointing skyward (-Y in grid)
-      const dy = terrain.getSurfaceY(ant.x + 1) - terrain.getSurfaceY(ant.x - 1);
-      const len = Math.hypot(dy, 2);
-      const sx = -dy / len; // unit vector into soil (downward)
-      const sy = 2 / len;
-      const targetNormal = Math.atan2(-sy, -sx);
-      ant.surfaceNormalAngle = turnToward(ant.surfaceNormalAngle, targetNormal, 6.5 * dt);
-      soilSideDot = sx * -Math.sin(ant.angle) + sy * Math.cos(ant.angle);
-    } else {
-      const gradMag = terrain.sampleSoilGradientOut(ant.x, ant.y, gradScratch, 1.25);
-      if (gradMag > 0.05) {
-        const sx = gradScratch.gx / gradMag;
-        const sy = gradScratch.gy / gradMag;
-        const targetNormal = Math.atan2(-sy, -sx);
-        ant.surfaceNormalAngle = turnToward(ant.surfaceNormalAngle, targetNormal, 6.5 * dt);
-        soilSideDot = sx * -Math.sin(ant.angle) + sy * Math.cos(ant.angle);
-      }
+  if (ant.y <= surfY + 0.5) {
+    // Topsoil outward normal from heightmap finite differences
+    const dYdx = (terrain.getSurfaceY(ant.x + 1, ant.z) - terrain.getSurfaceY(ant.x - 1, ant.z)) * 0.5;
+    const dYdz = (terrain.getSurfaceY(ant.x, ant.z + 1) - terrain.getSurfaceY(ant.x, ant.z - 1)) * 0.5;
+    const len = Math.hypot(dYdx, -1, dYdz) || 1;
+    tnx = dYdx / len;
+    tny = -1 / len;
+    tnz = dYdz / len;
+  } else {
+    const gradMag = terrain.sampleSoilGradientOut(ant.x, ant.y, ant.z, gradScratch, 1.2);
+    if (gradMag > 0.04) {
+      // Negative density gradient points OUT of soil into air
+      tnx = -gradScratch.gx / gradMag;
+      tny = -gradScratch.gy / gradMag;
+      tnz = -gradScratch.gz / gradMag;
     }
   }
 
-  const targetFlip =
-    soilSideDot < -0.22 ? -1 : soilSideDot > 0.22 ? 1 : ant.renderFlip >= 0 ? 1 : -1;
-  ant.renderFlip += (targetFlip - ant.renderFlip) * Math.min(1, dt * 6.5);
+  const blend = Math.min(1, dt * 7.5);
+  ant.normX += (tnx - ant.normX) * blend;
+  ant.normY += (tny - ant.normY) * blend;
+  ant.normZ += (tnz - ant.normZ) * blend;
+  const nLen = Math.hypot(ant.normX, ant.normY, ant.normZ) || 1;
+  ant.normX /= nLen;
+  ant.normY /= nLen;
+  ant.normZ /= nLen;
 
-  const flipT = (ant.renderFlip + 1) * 0.5;
-  const surfaceRoll = (1 - flipT) * (Math.PI - 0.35) + flipT * 0.35;
-  const backWallBlend = clamp((-ant.z - 0.44) / 0.12, 0, 1);
-  const targetWallRoll = surfaceRoll + (Math.PI * 0.5 - surfaceRoll) * backWallBlend;
-  ant.wallRoll += (targetWallRoll - ant.wallRoll) * Math.min(1, dt * 8.0);
+  // Keep legacy scalar angle synced for UI/tests
+  ant.angle = Math.atan2(ant.dirY, ant.dirX);
 }
 
 /**
- * Continuous 3-whisker steering, bounded turn-rate locomotion, surface walking,
- * floor-hugging gravity, back-wall clinging, excavation biting, and anti-stall recovery.
+ * Full 3D Ant Locomotion:
+ * - Walks smoothly across the 3D undulating topsoil heightmap (x, surfaceY(x,z), z)
+ * - Navigates complex 3D branching & helical subterranean tunnels via 3D BFS flow fields,
+ *   3D 4-channel pheromone gradients, 3D spatial-hash separation, and 3D multi-ray obstacle probing
+ * - Floor/wall-hugging clinging ensures zero mid-air levitation in cavernous 3D chambers
+ * - Excavators bite 3D tunnels in X, Y, AND Z, triggering cascades of fine falling sand grains!
  */
 export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionContext): void {
   const spec = SPECIES_MAP[ctx.speciesId];
   const sub = SUBSTRATE_MAP[ctx.substrateId];
   const baseSpeed =
-    (ant.caste === 'major' ? 6.4 : ant.task === 'alarm_response' ? 9.6 : 7.8) * spec.moveSpeed;
+    (ant.caste === 'major' ? 4.4 : ant.task === 'alarm_response' ? 6.6 : 5.4) * spec.moveSpeed;
 
-  // Deposit subtle home pheromone for nest navigation
-  ctx.fields.depositPheromone(ant.x, ant.y, 'home', 0.14 * dt * 6);
+  // Deposit subtle 3D home pheromone trail
+  ctx.fields.depositPheromone(ant.x, ant.y, ant.z, 'home', 0.14 * dt * 6);
 
   const stepDist = baseSpeed * dt;
-  const antSurfY = ctx.terrain.getSurfaceY(ant.x);
-  const targetSurfY = ctx.terrain.getSurfaceY(ant.targetX);
-  const targetOnSurface = ant.targetY <= targetSurfY + 1.8;
-  const onSurface = ant.y <= antSurfY + 0.35;
+  const antSurfY = ctx.terrain.getSurfaceY(ant.x, ant.z);
+  const targetSurfY = ctx.terrain.getSurfaceY(ant.targetX, ant.targetZ);
+  const targetOnSurface = ant.targetY <= targetSurfY + 1.6;
+  const onSurface = ant.y <= antSurfY + 0.45;
 
   if (onSurface) {
-    stepSurfaceLocomotion(ant, dt, stepDist, targetOnSurface, ctx);
+    stepSurfaceLocomotion3D(ant, dt, stepDist, targetOnSurface, ctx);
     return;
   }
 
-  // --- FLOOR-HUGGING GRAVITY & BACK-WALL CLINGING (ZERO MID-AIR LEVITATION) ---
-  const soilDist = ctx.terrain.nearestSoilDist(ant.x, ant.y);
-  const floorY = ctx.terrain.findFloorY(ant.x, ant.y);
-  const heightAboveFloor = Math.max(0, floorY - ant.y);
+  // 1. Desired 3D unit direction from BFS flow field or direct 3D vector
+  let desX = ant.targetX - ant.x;
+  let desY = ant.targetY - ant.y;
+  let desZ = ant.targetZ - ant.z;
+  const rawLen = Math.hypot(desX, desY, desZ) || 1;
+  desX /= rawLen;
+  desY /= rawLen;
+  desZ /= rawLen;
 
-  if (soilDist > 1.35) {
-    ant.z += (-0.58 - ant.z) * Math.min(1, dt * 16.0);
-    ant.vz = 0;
-  } else {
-    ant.vz += (ctx.rng() - 0.5) * 0.36 * dt;
-    ant.vz *= Math.exp(-3.2 * dt);
-    ant.z += ant.vz * dt;
-    if (ant.z > 0.32) {
-      ant.z = 0.32;
-      ant.vz = -Math.abs(ant.vz) * 0.5;
-    } else if (ant.z < -0.46) {
-      ant.z = -0.46;
-      ant.vz = Math.abs(ant.vz) * 0.5;
-    }
-  }
-
-  // 1. Pick continuous BFS flow field for destination
   const flowField = ctx.nav.getFieldForAnt(ant, targetOnSurface, spec.hasFungusGarden, ctx.chambers);
-
-  let desiredAngle = Math.atan2(ant.targetY - ant.y, ant.targetX - ant.x);
-  let hasFlowDirection = false;
-  if (flowField) {
-    const flowAngle = ctx.nav.sampleFlowAngle(ant.x, ant.y, flowField);
-    if (flowAngle !== null) {
-      desiredAngle = flowAngle;
-      hasFlowDirection = true;
-    }
+  let hasFlow = false;
+  if (flowField && ctx.nav.sampleFlowDir3D(ant.x, ant.y, ant.z, flowField, flowScratch)) {
+    desX = flowScratch.dx;
+    desY = flowScratch.dy;
+    desZ = flowScratch.dz;
+    hasFlow = true;
   }
 
-  // 1b. Emergent 4-channel pheromone chemotaxis (food, brood, alarm, home)
+  // 1b. Emergent 3D 4-channel pheromone chemotaxis
   if (ant.task === 'foraging') {
-    const foodSteer = ctx.fields.samplePheromoneSteer(ant.x, ant.y, ant.angle, 'food', 2.6, 0.04);
-    if (foodSteer !== 0) {
-      desiredAngle += foodSteer * (hasFlowDirection ? 0.45 : 1.0);
+    if (ctx.fields.sampleGradient3D(ant.x, ant.y, ant.z, 'food', pheroScratch, 2.4, 0.035)) {
+      const w = hasFlow ? 0.35 : 0.75;
+      desX += pheroScratch.dx * w;
+      desY += pheroScratch.dy * w;
+      desZ += pheroScratch.dz * w;
     }
   } else if (ant.task === 'tending_brood') {
-    const broodSteer = ctx.fields.samplePheromoneSteer(ant.x, ant.y, ant.angle, 'brood', 2.8, 0.04);
-    if (broodSteer !== 0) {
-      desiredAngle += broodSteer * (hasFlowDirection ? 0.45 : 0.9);
+    if (ctx.fields.sampleGradient3D(ant.x, ant.y, ant.z, 'brood', pheroScratch, 2.4, 0.035)) {
+      const w = hasFlow ? 0.35 : 0.7;
+      desX += pheroScratch.dx * w;
+      desY += pheroScratch.dy * w;
+      desZ += pheroScratch.dz * w;
     }
   } else if (ant.task === 'alarm_response') {
-    const alarmGrad = ctx.fields.sampleGradientAngle(ant.x, ant.y, 'alarm', 3.5, 0.04);
-    if (alarmGrad !== null) {
-      desiredAngle = turnToward(desiredAngle, alarmGrad, 0.85);
+    if (ctx.fields.sampleGradient3D(ant.x, ant.y, ant.z, 'alarm', pheroScratch, 3.0, 0.035)) {
+      desX = desX * 0.3 + pheroScratch.dx * 0.7;
+      desY = desY * 0.3 + pheroScratch.dy * 0.7;
+      desZ = desZ * 0.3 + pheroScratch.dz * 0.7;
     }
   } else if (
     ant.task === 'returning_food' ||
     ant.task === 'carrying_brood' ||
     ant.task === 'carrying_waste'
   ) {
-    const homeSteer = ctx.fields.samplePheromoneSteer(ant.x, ant.y, ant.angle, 'home', 2.6, 0.04);
-    if (homeSteer !== 0) {
-      desiredAngle += homeSteer * (hasFlowDirection ? 0.35 : 0.85);
+    if (ctx.fields.sampleGradient3D(ant.x, ant.y, ant.z, 'home', pheroScratch, 2.4, 0.035)) {
+      const w = hasFlow ? 0.25 : 0.65;
+      desX += pheroScratch.dx * w;
+      desY += pheroScratch.dy * w;
+      desZ += pheroScratch.dz * w;
     }
   }
 
-  // 1c. Gentle lateral separation & oncoming tunnel traffic yielding via O(1) spatial hash
-  const separationBias = ctx.spatialHash.computeSeparationSteer(ant, 2.6);
+  // 1c. 3D ant-to-ant separation
+  ctx.spatialHash.computeSeparation3D(ant, sepScratch, 1.9);
+  desX += sepScratch.dx * 0.38;
+  desY += sepScratch.dy * 0.25;
+  desZ += sepScratch.dz * 0.38;
 
-  // Floor-hugging gravity bias when walking horizontally across an open chamber
-  const climbingSteeply = Math.sin(desiredAngle) < -0.58;
-  if (!climbingSteeply && heightAboveFloor > 1.25 && heightAboveFloor < 18) {
-    const pull = clamp((heightAboveFloor - 1.0) * 0.45, 0.28, 1.4);
-    const gx = Math.cos(desiredAngle);
-    const gy = Math.sin(desiredAngle) + pull;
-    desiredAngle = Math.atan2(gy, gx);
-  }
-
-  // 2. Continuous 3-whisker obstacle sensing (Left -38°, Center 0°, Right +38°)
-  const sampleWall = (a: number, dProbe: number): number => {
-    const px = ant.x + Math.cos(a) * dProbe;
-    const py = ant.y + Math.sin(a) * dProbe;
-    if (px < 4 || px >= GRID_W - 4 || py < 4 || py >= GRID_H - 4) return 1;
-    const surf = ctx.terrain.getSurfaceY(px);
-    if (!targetOnSurface && py < surf - 0.15) return 1;
-    if (py < surf - 0.55) return 1;
-    return ctx.terrain.sampleSoilSmooth(px, py);
-  };
-
-  const wCenter = Math.max(sampleWall(ant.angle, 0.85), sampleWall(ant.angle, 1.65));
-  const wLeft = Math.max(sampleWall(ant.angle - 0.65, 1.0), sampleWall(ant.angle - 0.65, 1.75));
-  const wRight = Math.max(sampleWall(ant.angle + 0.65, 1.0), sampleWall(ant.angle + 0.65, 1.75));
-
-  // Bounded biological turn rate (max ~4.8 rad/s)
-  const maxTurn = 4.8 * dt;
-
-  if (wCenter > 0.42) {
-    let turnDir = ant.wallSlideDir;
-    if (Math.abs(wLeft - wRight) > 0.14) {
-      turnDir = wLeft < wRight ? -1 : 1;
-      ant.wallSlideDir = turnDir;
+  // 1d. Surface-adhesion clinging inside 3D tunnels:
+  // If clinging close to ANY 3D wall/ceiling (soilDist <= 1.25), ants can climb vertical shafts & curved walls freely;
+  // only when floating in open chamber air (soilDist > 1.25) apply gentle pull toward nearest surface/floor!
+  const floorY = ctx.terrain.findFloorY(ant.x, ant.y, ant.z);
+  const heightAboveFloor = Math.max(0, floorY - ant.y);
+  const soilDist = ctx.terrain.nearestSoilDist(ant.x, ant.y, ant.z);
+  const climbingSteeply = Math.abs(desY) > 0.45;
+  if (soilDist > 1.25) {
+    const gMag = ctx.terrain.sampleSoilGradientOut(ant.x, ant.y, ant.z, gradScratch, 1.5);
+    if (gMag > 0.02) {
+      desX += (gradScratch.gx / gMag) * 0.55;
+      desY += (gradScratch.gy / gMag) * 0.55;
+      desZ += (gradScratch.gz / gMag) * 0.55;
+    } else if (!climbingSteeply && heightAboveFloor > 1.0 && heightAboveFloor < 12) {
+      desY += clamp((heightAboveFloor - 0.8) * 0.55, 0.35, 1.4);
     }
-    ant.angle = normalizeAngle(ant.angle + turnDir * maxTurn * 1.25);
-  } else {
-    const centerBias = (wLeft - wRight) * 0.55;
-    const goalSteer = desiredAngle + centerBias + separationBias;
-    ant.angle = turnToward(ant.angle, goalSteer, maxTurn);
   }
 
-  // 3. Advance smoothly strictly along ant.angle
-  const nx = ant.x + Math.cos(ant.angle) * stepDist;
-  let ny = ant.y + Math.sin(ant.angle) * stepDist;
+  const dLen = Math.hypot(desX, desY, desZ) || 1;
+  desX /= dLen;
+  desY /= dLen;
+  desZ /= dLen;
+
+  // 2. Bounded 3D biological turn rate toward desired direction
+  const prevDirX = ant.dirX;
+  const prevDirY = ant.dirY;
+  const prevDirZ = ant.dirZ;
+
+  // 3. 3D Obstacle sensing & steering along tunnel wall tangent plane
+  const probeDist = 1.15;
+  const px = ant.x + ant.dirX * probeDist;
+  const py = ant.y + ant.dirY * probeDist;
+  const pz = ant.z + ant.dirZ * probeDist;
+  const blockedAhead =
+    px < 1.8 ||
+    px >= GRID_W - 1.8 ||
+    py < 1.8 ||
+    py >= GRID_H - 2.2 ||
+    pz < 1.8 ||
+    pz >= GRID_D - 1.8 ||
+    ctx.terrain.sampleSoilSmooth(px, py, pz) > 0.46;
+
+  if (blockedAhead) {
+    const gMag = ctx.terrain.sampleSoilGradientOut(px, py, pz, gradScratch, 1.1);
+    if (gMag > 0.02) {
+      const nx = gradScratch.gx / gMag;
+      const ny = gradScratch.gy / gMag;
+      const nz = gradScratch.gz / gMag;
+      const dot = desX * nx + desY * ny + desZ * nz;
+      if (dot > 0) {
+        desX -= nx * (dot + 0.45);
+        desY -= ny * (dot + 0.45);
+        desZ -= nz * (dot + 0.45);
+      }
+      desX += ant.wallSlideDir * nz * 0.35;
+      desZ -= ant.wallSlideDir * nx * 0.35;
+    } else {
+      desX = ant.dirX * 0.2 + ant.wallSlideDir * ant.dirZ;
+      desZ = ant.dirZ * 0.2 - ant.wallSlideDir * ant.dirX;
+    }
+    const sl = Math.hypot(desX, desY, desZ) || 1;
+    desX /= sl;
+    desY /= sl;
+    desZ /= sl;
+  }
+
+  // Smoothly rotate (prevDir) toward (des) with strict biological angular rate cap (max 5.5 rad/s)
+  const dotPrevDes = clamp(prevDirX * desX + prevDirY * desY + prevDirZ * desZ, -1, 1);
+  const angleDiff = Math.acos(dotPrevDes);
+  const maxTurn = 5.5 * dt;
+  if (angleDiff > 1e-4) {
+    const t = Math.min(1, maxTurn / angleDiff);
+    if (dotPrevDes < -0.96) {
+      ant.dirX = prevDirX + (desX + ant.wallSlideDir * 0.35 - prevDirX) * t;
+      ant.dirY = prevDirY + (desY - prevDirY) * t;
+      ant.dirZ = prevDirZ + (desZ + 0.25 - prevDirZ) * t;
+    } else {
+      ant.dirX = prevDirX + (desX - prevDirX) * t;
+      ant.dirY = prevDirY + (desY - prevDirY) * t;
+      ant.dirZ = prevDirZ + (desZ - prevDirZ) * t;
+    }
+    const fLen = Math.hypot(ant.dirX, ant.dirY, ant.dirZ) || 1;
+    ant.dirX /= fLen;
+    ant.dirY /= fLen;
+    ant.dirZ /= fLen;
+  }
+
+  // 4. Swept 2-point collision check (midpoint + endpoint) and advance smoothly in 3D
+  const midX = ant.x + ant.dirX * stepDist * 0.5;
+  const midY = ant.y + ant.dirY * stepDist * 0.5;
+  const midZ = ant.z + ant.dirZ * stepDist * 0.5;
+  const nx = ant.x + ant.dirX * stepDist;
+  let ny = ant.y + ant.dirY * stepDist;
+  const nz = ant.z + ant.dirZ * stepDist;
   let movedForward = false;
 
   if (
-    nx >= 4 &&
-    nx < GRID_W - 4 &&
-    ny >= 4 &&
-    ny < GRID_H - 4 &&
-    ctx.terrain.isAir(nx, ny)
+    nx >= 1.5 &&
+    nx < GRID_W - 1.5 &&
+    ny >= 1.5 &&
+    ny < GRID_H - 2.2 &&
+    nz >= 1.5 &&
+    nz < GRID_D - 1.5 &&
+    ctx.terrain.isAir(midX, midY, midZ) &&
+    ctx.terrain.isAir(nx, ny, nz)
   ) {
-    const localSurf = ctx.terrain.getSurfaceY(nx);
-    if (ny >= localSurf - 0.55 && (targetOnSurface || ny >= localSurf - 0.15)) {
-      if (ny < localSurf - 0.35 && targetOnSurface) {
-        ny = localSurf - 0.45;
+    const localSurf = ctx.terrain.getSurfaceY(nx, nz);
+    if (ny >= localSurf - 0.45 && (targetOnSurface || ny >= localSurf - 0.1)) {
+      if (ny < localSurf - 0.25 && targetOnSurface) {
+        ny = localSurf - 0.3;
       }
-      const movedDist = Math.hypot(nx - ant.x, ny - ant.y);
+      const movedDist = dist3(ant.x, ant.y, ant.z, nx, ny, nz);
       ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
       ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
+      ant.vz = (nz - ant.z) / Math.max(dt, 0.001);
       ant.x = nx;
       ant.y = ny;
-      ant.legPhase += movedDist * 3.1;
+      ant.z = nz;
+      ant.legPhase += movedDist * 4.5;
       ant.speedNorm = clamp(movedDist / Math.max(stepDist, 0.001), 0.3, 1.0);
       movedForward = true;
     }
@@ -222,157 +283,185 @@ export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionCon
   if (!movedForward) {
     ant.vx = 0;
     ant.vy = 0;
+    ant.vz = 0;
     ant.speedNorm = 0.15;
-    ant.angle = normalizeAngle(ant.angle + ant.wallSlideDir * maxTurn * 1.35);
+    // Rotate smoothly around the ant's local 3D surface normal (works in vertical shafts & ceilings too!)
+    const turn = ant.wallSlideDir * 2.8 * dt;
+    const c = Math.cos(turn);
+    const s = Math.sin(turn);
+    const kx = ant.normX;
+    const ky = ant.normY;
+    const kz = ant.normZ;
+    const cx = ky * ant.dirZ - kz * ant.dirY;
+    const cy = kz * ant.dirX - kx * ant.dirZ;
+    const cz = kx * ant.dirY - ky * ant.dirX;
+    const dotK = kx * ant.dirX + ky * ant.dirY + kz * ant.dirZ;
+    ant.dirX = ant.dirX * c + cx * s + kx * dotK * (1 - c);
+    ant.dirY = ant.dirY * c + cy * s + ky * dotK * (1 - c);
+    ant.dirZ = ant.dirZ * c + cz * s + kz * dotK * (1 - c);
+    const rl = Math.hypot(ant.dirX, ant.dirY, ant.dirZ) || 1;
+    ant.dirX /= rl;
+    ant.dirY /= rl;
+    ant.dirZ /= rl;
   }
 
-  // 4. Excavation bite when digging against a wall face
+  // 5. 3D Excavation bite when digging against any 3D wall face
   if (
     ant.task === 'digging' &&
-    ant.y > SURFACE_BASE_Y + 5 &&
-    (wCenter > 0.42 || !movedForward || dist(ant.x, ant.y, ant.targetX, ant.targetY) < 4.5)
+    ant.y > SURFACE_BASE_Y + 3 &&
+    (blockedAhead || !movedForward || dist3(ant.x, ant.y, ant.z, ant.targetX, ant.targetY, ant.targetZ) < 3.5)
   ) {
     ant.mandibleOpen = 0.85;
-    const digProb = 0.48 * (spec.digSpeed / sub.hardness) * dt * 8;
+    const digProb = 0.55 * (spec.digSpeed / sub.hardness) * dt * 8;
     if (ctx.rng() < digProb) {
-      const digX = ant.x + Math.cos(desiredAngle) * 2.2;
-      const digY = ant.y + Math.sin(desiredAngle) * 2.2;
-      const digRx =
-        ctx.speciesId === 'camponotus' ? 3.35 : ctx.speciesId === 'lasius_niger' ? 2.35 : 2.85;
-      const digRy =
-        ctx.speciesId === 'camponotus' ? 2.95 : ctx.speciesId === 'lasius_niger' ? 2.25 : 2.65;
-      const removed = ctx.terrain.carveSmoothOval(digX, digY, digRx, digRy, false);
+      const digX = ant.x + desX * 1.5;
+      const digY = ant.y + desY * 1.5;
+      const digZ = ant.z + desZ * 1.5;
+      const digR =
+        ctx.speciesId === 'camponotus' ? 2.25 : ctx.speciesId === 'lasius_niger' ? 1.75 : 2.0;
+      const removed = ctx.terrain.carveSmoothEllipsoid3D(digX, digY, digZ, digR, digR * 0.9, digR, false);
       if (removed > 0) {
+        // Spawn fine cascading sand grains at the 3D bite point!
+        ctx.terrain.spawnFineGrains(digX, digY, digZ, 6, ctx.substrateId, ctx.rng, 0.9, 0.6);
         ctx.nav.markDirty(false);
         ant.carrying = 'soil';
         ant.task = 'carrying_soil';
-        ant.targetX = ctx.nav.findNearestEntranceX(ant.x);
-        ant.targetY = ctx.terrain.getSurfaceY(ant.targetX) - 0.75;
-        ant.logMessage = `Hauling excavated ${sub.name.toLowerCase()} grains to surface crater.`;
-      } else {
-        const altChamber = ctx.chambers[Math.floor(ctx.rng() * ctx.chambers.length)];
-        ant.targetX = clamp(altChamber.x + (ctx.rng() - 0.5) * 30, 14, GRID_W - 14);
-        ant.targetY = clamp(
-          altChamber.y + (ctx.rng() - 0.3) * 20,
-          SURFACE_BASE_Y + 10,
-          GRID_H - 12
-        );
+        const ent = ctx.nav.findNearestEntrance(ant.x, ant.z);
+        ant.targetX = ent.x;
+        ant.targetZ = ent.z;
+        ant.targetY = ctx.terrain.getSurfaceY(ent.x, ent.z) - 0.55;
+        ant.logMessage = 'Hauling excavated 3D soil grains to surface crater';
       }
     }
+  } else if (ant.task !== 'alarm_response') {
+    ant.mandibleOpen = ant.carrying !== 'none' ? 0.52 : 0.14;
   }
 
-  // 5. Anti-stall safeguard: if an ant fails to progress 2.2 cells in 1.4s, recover cleanly
-  ant.stuckTimer += dt;
-  if (ant.stuckTimer >= 1.4) {
-    const progressed = dist(ant.x, ant.y, ant.anchorX, ant.anchorY);
+  // 6. Anti-stall progress monitor
+  if (dist3(ant.x, ant.y, ant.z, ant.anchorX, ant.anchorY, ant.anchorZ) > 1.8) {
     ant.anchorX = ant.x;
     ant.anchorY = ant.y;
+    ant.anchorZ = ant.z;
     ant.stuckTimer = 0;
-
-    if (progressed < 2.2) {
+  } else {
+    ant.stuckTimer += dt;
+    if (ant.stuckTimer > 2.2) {
+      ant.stuckTimer = 0;
       ant.wallSlideDir *= -1;
-      if (ant.task === 'digging' && ant.y > SURFACE_BASE_Y + 6) {
-        const digX = ant.x + Math.cos(desiredAngle) * 2.1;
-        const digY = ant.y + Math.sin(desiredAngle) * 2.1;
-        const removed = ctx.terrain.carveSmoothOval(digX, digY, 2.7, 2.5, false);
-        if (removed > 0) {
-          ctx.nav.markDirty(false);
-          ant.carrying = 'soil';
-          ant.task = 'carrying_soil';
-          ant.targetX = ctx.nav.findNearestEntranceX(ant.x);
-          ant.targetY = ctx.terrain.getSurfaceY(ant.targetX) - 0.75;
-        } else {
-          ctx.onAssignWorkerTask(ant);
-        }
-      } else if (ant.task === 'carrying_soil') {
-        ctx.terrain.carveSmoothOval(ant.x, ant.y, 2.6, 2.4, true);
-        ctx.nav.markDirty(false);
-      } else if (ant.caste === 'minor' && ant.carrying === 'none') {
+
+      // Rescue if trapped inside soil after a slump/fill
+      if (!ctx.terrain.isAir(ant.x, ant.y, ant.z)) {
+        const safe = ctx.terrain.randomGroundedPoint(ctx.rng);
+        ant.x = safe.x;
+        ant.y = safe.y;
+        ant.z = safe.z;
+      } else if (ant.task === 'digging') {
+        const ent = ctx.nav.findNearestEntrance(ant.x, ant.z);
+        ant.targetX = ent.x;
+        ant.targetZ = ent.z;
+        ant.targetY = ctx.terrain.getSurfaceY(ent.x, ent.z) + 4;
+      } else if (ant.caste !== 'queen') {
         ctx.onAssignWorkerTask(ant);
-      } else if (ant.caste === 'major') {
-        ant.stateTimer = 0;
       }
     }
   }
 
-  updateSmoothRenderFlip(ant, dt, ctx.terrain);
+  // Grounding invariant: never float above the 3D topsoil even if an avalanche lowers ground underneath
+  const finalSurf = ctx.terrain.getSurfaceY(ant.x, ant.z);
+  if (ant.y < finalSurf - 0.65) {
+    ant.y = finalSurf - 0.3;
+  }
+
+  updateSmoothSurfaceNormal3D(ant, dt, ctx.terrain);
 }
 
-function stepSurfaceLocomotion(
+/** Smooth 3D surface walking across the undulating (x, z) topsoil & descending into 3D tunnel entrances */
+function stepSurfaceLocomotion3D(
   ant: AntEntity,
   dt: number,
   stepDist: number,
   targetOnSurface: boolean,
   ctx: LocomotionContext
 ): void {
-  ant.vz += (ctx.rng() - 0.5) * 0.4 * dt;
-  ant.vz *= Math.exp(-3.0 * dt);
-  ant.z = clamp(ant.z + ant.vz * dt, -0.34, 0.34);
-
   let goalX = ant.targetX;
-  let wantsToEnterTunnel = false;
+  let goalZ = ant.targetZ;
 
   if (!targetOnSurface) {
-    goalX = ctx.nav.findNearestEntranceX(ant.x);
-    wantsToEnterTunnel = true;
-  } else if (ant.task === 'foraging') {
-    // Surface food pheromone chemotaxis: steer toward stronger adjacent food plume along contour
-    const leftX = clamp(ant.x - 3.5, 4, GRID_W - 5);
-    const rightX = clamp(ant.x + 3.5, 4, GRID_W - 5);
-    const pLeft = ctx.fields.samplePheromone(leftX, ctx.terrain.getSurfaceY(leftX) - 0.45, 'food');
-    const pRight = ctx.fields.samplePheromone(
-      rightX,
-      ctx.terrain.getSurfaceY(rightX) - 0.45,
-      'food'
-    );
-    if (Math.max(pLeft, pRight) > 0.06 && Math.abs(pRight - pLeft) > 0.025) {
-      goalX = pRight > pLeft ? Math.min(GRID_W - 8, ant.x + 10) : Math.max(8, ant.x - 10);
+    const ent = ctx.nav.findNearestEntrance(ant.x, ant.z);
+    goalX = ent.x;
+    goalZ = ent.z;
+
+    // Descend smoothly into the 3D tunnel mouth when above it
+    if (Math.hypot(ant.x - ent.x, ant.z - ent.z) < 2.8) {
+      const enterY = ant.y + stepDist * 0.9;
+      if (ctx.terrain.isAir(ant.x, enterY, ant.z)) {
+        ant.x += (ent.x - ant.x) * Math.min(1, dt * 6);
+        ant.z += (ent.z - ant.z) * Math.min(1, dt * 6);
+        ant.y = enterY;
+        const b = Math.min(1, dt * 5.0);
+        ant.dirX += (0 - ant.dirX) * b;
+        ant.dirY += (1 - ant.dirY) * b;
+        ant.dirZ += (0 - ant.dirZ) * b;
+        const dl = Math.hypot(ant.dirX, ant.dirY, ant.dirZ) || 1;
+        ant.dirX /= dl;
+        ant.dirY /= dl;
+        ant.dirZ /= dl;
+        ant.legPhase += stepDist * 4.5;
+        ant.speedNorm = 0.85;
+        updateSmoothSurfaceNormal3D(ant, dt, ctx.terrain);
+        return;
+      }
     }
   }
 
-  if (wantsToEnterTunnel && Math.abs(ant.x - goalX) < 3.0 && ctx.terrain.isOverTunnelMouth(ant.x)) {
-    const downAngle = Math.atan2(1.0, clamp(goalX - ant.x, -1, 1) * 0.5);
-    ant.angle = turnToward(ant.angle, downAngle, 5.5 * dt);
-    const ny = ant.y + stepDist;
-    const nx = ant.x + clamp(goalX - ant.x, -stepDist * 0.5, stepDist * 0.5);
-    if (ctx.terrain.isAir(nx, ny)) {
-      const movedDist = Math.hypot(nx - ant.x, ny - ant.y);
-      ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
-      ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
-      ant.x = nx;
-      ant.y = ny;
-      ant.legPhase += movedDist * 3.1;
-      ant.speedNorm = 1.0;
-      updateSmoothRenderFlip(ant, dt, ctx.terrain);
-      return;
-    }
-  }
-
-  const dx = goalX - ant.x;
-  if (Math.abs(dx) < 2.2 && targetOnSurface) {
-    if (ant.task === 'foraging') {
-      const sx = clamp(ant.x + (ctx.rng() - 0.5) * 46, 12, GRID_W - 12);
-      ant.targetX = sx;
-      ant.targetY = ctx.terrain.getSurfaceY(sx) - 0.45;
-    } else {
-      ctx.onAssignWorkerTask(ant);
-    }
-    ant.vx = 0;
-    ant.vy = 0;
-    ant.speedNorm = 0.12;
+  let dx = goalX - ant.x;
+  let dz = goalZ - ant.z;
+  const dXZ = Math.hypot(dx, dz);
+  if (dXZ > 0.4) {
+    dx /= dXZ;
+    dz /= dXZ;
   } else {
-    const dir = dx >= 0 ? 1 : -1;
-    const nx = clamp(ant.x + dir * stepDist, 5, GRID_W - 6);
-    const ny = ctx.terrain.getSurfaceY(nx) - 0.45;
-    const slopeAngle = Math.atan2(ny - ant.y, nx - ant.x);
-    ant.angle = turnToward(ant.angle, slopeAngle, 5.8 * dt);
-    const movedDist = Math.hypot(nx - ant.x, ny - ant.y);
-    ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
-    ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
-    ant.x = nx;
-    ant.y = ny;
-    ant.legPhase += movedDist * 3.1;
-    ant.speedNorm = 1.0;
+    dx = ant.dirX;
+    dz = ant.dirZ;
+    const dl = Math.hypot(dx, dz) || 1;
+    dx /= dl;
+    dz /= dl;
   }
-  updateSmoothRenderFlip(ant, dt, ctx.terrain);
+
+  const nx = clamp(ant.x + dx * stepDist, 2.5, GRID_W - 2.5);
+  const nz = clamp(ant.z + dz * stepDist, 2.5, GRID_D - 2.5);
+  const ny = ctx.terrain.getSurfaceY(nx, nz) - 0.3;
+
+  const moved = dist3(ant.x, ant.y, ant.z, nx, ny, nz);
+  if (moved > 1e-4) {
+    const tDirX = (nx - ant.x) / moved;
+    const tDirY = (ny - ant.y) / moved;
+    const tDirZ = (nz - ant.z) / moved;
+    const blend = Math.min(1, dt * 8.0);
+    ant.dirX += (tDirX - ant.dirX) * blend;
+    ant.dirY += (tDirY - ant.dirY) * blend;
+    ant.dirZ += (tDirZ - ant.dirZ) * blend;
+    const l = Math.hypot(ant.dirX, ant.dirY, ant.dirZ) || 1;
+    ant.dirX /= l;
+    ant.dirY /= l;
+    ant.dirZ /= l;
+  }
+
+  ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
+  ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
+  ant.vz = (nz - ant.z) / Math.max(dt, 0.001);
+  ant.x = nx;
+  ant.y = ny;
+  ant.z = nz;
+  ant.legPhase += moved * 4.5;
+  ant.speedNorm = dXZ > 0.4 ? 0.95 : 0.25;
+  ant.mandibleOpen =
+    ant.task === 'alarm_response' ? 0.9 : ant.carrying !== 'none' ? 0.52 : 0.14;
+  // Grounding invariant: never float above the 3D topsoil even if an avalanche lowers ground underneath
+  const finalSurf = ctx.terrain.getSurfaceY(ant.x, ant.z);
+  if (ant.y < finalSurf - 0.65) {
+    ant.y = finalSurf - 0.3;
+  }
+
+  updateSmoothSurfaceNormal3D(ant, dt, ctx.terrain);
 }

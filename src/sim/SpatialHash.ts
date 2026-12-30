@@ -1,23 +1,22 @@
-import { GRID_H, GRID_W } from './config';
+import { GRID_D, GRID_H, GRID_W } from './config';
 import { clamp } from './math';
 import { AntEntity } from './types';
 
-export const SPATIAL_HASH_COLS = 18;
-export const SPATIAL_HASH_ROWS = 12;
+export const SPATIAL_HASH_COLS = 12;
+export const SPATIAL_HASH_ROWS = 9;
+export const SPATIAL_HASH_LAYERS = 9;
 
 /**
- * Lightweight, zero-allocation-per-tick 2D spatial hash grid (18 x 12 buckets)
+ * Lightweight, zero-allocation-per-tick 3D spatial hash grid (12 x 9 x 9 buckets)
  * backed by flat Int32Array intrusive linked lists (head + next).
- *
- * Used for:
- * - O(1) ant-to-ant lateral separation & oncoming tunnel traffic yielding
- * - O(1) trophallaxis neighbor encounters
  */
 export class SpatialHash {
   public readonly cols = SPATIAL_HASH_COLS;
   public readonly rows = SPATIAL_HASH_ROWS;
+  public readonly layers = SPATIAL_HASH_LAYERS;
   public readonly cellW = GRID_W / SPATIAL_HASH_COLS;
   public readonly cellH = GRID_H / SPATIAL_HASH_ROWS;
+  public readonly cellD = GRID_D / SPATIAL_HASH_LAYERS;
 
   private readonly head: Int32Array;
   private next: Int32Array;
@@ -25,12 +24,11 @@ export class SpatialHash {
   private count = 0;
 
   constructor(initialCapacity = 256) {
-    this.head = new Int32Array(this.cols * this.rows);
+    this.head = new Int32Array(this.cols * this.rows * this.layers);
     this.head.fill(-1);
     this.next = new Int32Array(initialCapacity);
   }
 
-  /** Rebuild bucket chains in O(N) with zero heap allocations on steady-state ticks */
   public rebuild(ants: readonly AntEntity[]): void {
     this.ants = ants;
     this.count = ants.length;
@@ -44,123 +42,103 @@ export class SpatialHash {
 
     const invW = 1 / this.cellW;
     const invH = 1 / this.cellH;
-    const maxCol = this.cols - 1;
-    const maxRow = this.rows - 1;
+    const invD = 1 / this.cellD;
+    const slice = this.cols * this.rows;
 
     for (let i = 0; i < this.count; i++) {
       const ant = ants[i];
-      const bx = clamp(Math.floor(ant.x * invW), 0, maxCol);
-      const by = clamp(Math.floor(ant.y * invH), 0, maxRow);
-      const bucket = by * this.cols + bx;
+      const bx = clamp(Math.floor(ant.x * invW), 0, this.cols - 1);
+      const by = clamp(Math.floor(ant.y * invH), 0, this.rows - 1);
+      const bz = clamp(Math.floor(ant.z * invD), 0, this.layers - 1);
+      const bucket = bz * slice + by * this.cols + bx;
       this.next[i] = this.head[bucket];
       this.head[bucket] = i;
     }
   }
 
   /**
-   * Visit every ant within Euclidean `radius` of `(x, y)` in O(1) expected time.
-   * Return `true` from `visitor` to stop early.
+   * Visit every ant within 3D Euclidean `radius` of `(x, y, z)` in O(1) expected time.
    */
   public forEachInRadius(
     x: number,
     y: number,
+    z: number,
     radius: number,
-    visitor: (other: AntEntity, dx: number, dy: number, d2: number) => boolean | void
+    visitor: (other: AntEntity, dx: number, dy: number, dz: number, d2: number) => boolean | void
   ): void {
     if (this.count === 0) return;
 
     const invW = 1 / this.cellW;
     const invH = 1 / this.cellH;
+    const invD = 1 / this.cellD;
     const minBx = clamp(Math.floor((x - radius) * invW), 0, this.cols - 1);
     const maxBx = clamp(Math.floor((x + radius) * invW), 0, this.cols - 1);
     const minBy = clamp(Math.floor((y - radius) * invH), 0, this.rows - 1);
     const maxBy = clamp(Math.floor((y + radius) * invH), 0, this.rows - 1);
+    const minBz = clamp(Math.floor((z - radius) * invD), 0, this.layers - 1);
+    const maxBz = clamp(Math.floor((z + radius) * invD), 0, this.layers - 1);
     const r2 = radius * radius;
+    const slice = this.cols * this.rows;
     const ants = this.ants;
 
-    for (let by = minBy; by <= maxBy; by++) {
-      const rowOff = by * this.cols;
-      for (let bx = minBx; bx <= maxBx; bx++) {
-        let idx = this.head[rowOff + bx];
-        while (idx !== -1) {
-          const other = ants[idx];
-          const dx = other.x - x;
-          const dy = other.y - y;
-          const d2 = dx * dx + dy * dy;
-          if (d2 <= r2) {
-            if (visitor(other, dx, dy, d2) === true) return;
+    for (let bz = minBz; bz <= maxBz; bz++) {
+      const zOff = bz * slice;
+      for (let by = minBy; by <= maxBy; by++) {
+        const rowOff = zOff + by * this.cols;
+        for (let bx = minBx; bx <= maxBx; bx++) {
+          let idx = this.head[rowOff + bx];
+          while (idx !== -1) {
+            const other = ants[idx];
+            const dx = other.x - x;
+            const dy = other.y - y;
+            const dz = other.z - z;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= r2) {
+              if (visitor(other, dx, dy, dz, d2) === true) return;
+            }
+            idx = this.next[idx];
           }
-          idx = this.next[idx];
         }
       }
     }
   }
 
   /**
-   * Zero-allocation gentle lateral separation & right-hand tunnel traffic yielding bias (radians).
-   * Designed to blend smoothly into bounded-turn-rate steering without inducing oscillation.
+   * Zero-allocation gentle 3D separation vector written into `out`.
    */
-  public computeSeparationSteer(ant: AntEntity, radius = 2.6): number {
-    if (this.count <= 1) return 0;
+  public computeSeparation3D(
+    ant: AntEntity,
+    out: { dx: number; dy: number; dz: number },
+    radius = 2.0
+  ): void {
+    out.dx = 0;
+    out.dy = 0;
+    out.dz = 0;
+    if (this.count <= 1) return;
 
-    const invW = 1 / this.cellW;
-    const invH = 1 / this.cellH;
-    const minBx = clamp(Math.floor((ant.x - radius) * invW), 0, this.cols - 1);
-    const maxBx = clamp(Math.floor((ant.x + radius) * invW), 0, this.cols - 1);
-    const minBy = clamp(Math.floor((ant.y - radius) * invH), 0, this.rows - 1);
-    const maxBy = clamp(Math.floor((ant.y + radius) * invH), 0, this.rows - 1);
     const r2 = radius * radius;
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
 
-    const fwdX = Math.cos(ant.angle);
-    const fwdY = Math.sin(ant.angle);
-    // +PI/2 clockwise right-hand normal in Y-down grid coordinates
-    const rightX = -fwdY;
-    const rightY = fwdX;
+    this.forEachInRadius(ant.x, ant.y, ant.z, radius, (other, dx, dy, dz, d2) => {
+      if (other.id === ant.id || d2 < 1e-6 || d2 >= r2) return;
+      const d = Math.sqrt(d2);
+      const w = (1 - d / radius) / d;
+      sx -= dx * w;
+      sy -= dy * w;
+      sz -= dz * w;
+    });
 
-    let steerSum = 0;
-    const ants = this.ants;
-
-    for (let by = minBy; by <= maxBy; by++) {
-      const rowOff = by * this.cols;
-      for (let bx = minBx; bx <= maxBx; bx++) {
-        let idx = this.head[rowOff + bx];
-        while (idx !== -1) {
-          const other = ants[idx];
-          if (other.id !== ant.id) {
-            const dx = other.x - ant.x;
-            const dy = other.y - ant.y;
-            const d2 = dx * dx + dy * dy;
-            if (d2 < r2 && d2 > 1e-6) {
-              const ahead = dx * fwdX + dy * fwdY;
-              // React only to ants ahead or beside us so trailing ants don't cause jitter
-              if (ahead > -0.6) {
-                const d = Math.sqrt(d2);
-                const proximity = 1 - d / radius;
-                const lateral = dx * rightX + dy * rightY;
-                const headingDot = fwdX * Math.cos(other.angle) + fwdY * Math.sin(other.angle);
-
-                let side: number;
-                if (Math.abs(lateral) < 0.35) {
-                  // Nearly head-on or aligned in a narrow tunnel:
-                  // Oncoming ants consistently yield right (+1) so they pass cleanly without oscillation;
-                  // same-direction ants break symmetry deterministically by id.
-                  side = headingDot < -0.25 ? 1 : ant.id > other.id ? 1 : -1;
-                } else {
-                  // Neighbor is off to one side -> gently steer away from that side
-                  side = lateral > 0 ? -1 : 1;
-                }
-
-                const encounterWeight = headingDot < -0.25 ? 1.15 : 0.72;
-                steerSum += side * proximity * encounterWeight;
-              }
-            }
-          }
-          idx = this.next[idx];
-        }
-      }
+    const mag = Math.hypot(sx, sy, sz);
+    if (mag > 0.65) {
+      const s = 0.65 / mag;
+      sx *= s;
+      sy *= s;
+      sz *= s;
     }
-
-    if (steerSum === 0) return 0;
-    return clamp(steerSum * 0.42, -0.58, 0.58);
+    out.dx = sx;
+    out.dy = sy;
+    out.dz = sz;
   }
 }

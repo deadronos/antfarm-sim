@@ -50,6 +50,8 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
   const [showChamberLabels, setShowChamberLabels] = useState(true);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('diorama');
   const [cameraPresetNonce, setCameraPresetNonce] = useState(0);
+  const [cutawaySlice, setCutawaySlice] = useState(1.0);
+  const [xrayEarth, setXrayEarth] = useState(false);
   const [tapGlassNonce, setTapGlassNonce] = useState(0);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [notebookOpen, setNotebookOpen] = useState(false);
@@ -125,6 +127,11 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
       } else if (key === 'l') {
         setShowChamberLabels((prev) => {
           setAnnouncement(!prev ? 'Chamber depth pins shown.' : 'Chamber depth pins hidden.');
+          return !prev;
+        });
+      } else if (key === 'x') {
+        setXrayEarth((prev) => {
+          setAnnouncement(!prev ? 'Translucent X-Ray earth enabled.' : 'Solid granular earth restored.');
           return !prev;
         });
       }
@@ -224,6 +231,8 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           showChamberLabels={showChamberLabels}
           cameraPreset={cameraPreset}
           cameraPresetNonce={cameraPresetNonce}
+          cutawaySlice={cutawaySlice}
+          xrayEarth={xrayEarth}
           tapGlassNonce={tapGlassNonce}
           onInteract={onForceRefresh}
           onExitFollow={() => setCameraPreset('diorama')}
@@ -298,7 +307,14 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           onGlobalMist={handleGlobalMist}
         />
 
-        <CameraPresetDock cameraPreset={cameraPreset} onSelectPreset={selectPreset} />
+        <CameraPresetDock
+          cameraPreset={cameraPreset}
+          cutawaySlice={cutawaySlice}
+          xrayEarth={xrayEarth}
+          onSelectPreset={selectPreset}
+          onChangeCutawaySlice={setCutawaySlice}
+          onToggleXrayEarth={() => setXrayEarth((v) => !v)}
+        />
 
         {/* Non-Intrusive Field Notebook Research Milestones Popover */}
         <aside className="absolute right-3.5 bottom-3.5 z-20 flex flex-col items-end gap-2">

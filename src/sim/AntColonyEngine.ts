@@ -7,9 +7,9 @@ import {
 } from './AntBehavior';
 import { LocomotionContext, stepAntLocomotion } from './AntLocomotion';
 import { BroodSystem } from './BroodSystem';
-import { GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP, SURFACE_BASE_Y } from './config';
+import { GRID_D, GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP, SURFACE_BASE_Y } from './config';
 import { FieldSystem } from './FieldSystem';
-import { clamp, dist } from './math';
+import { clamp, dist3 } from './math';
 import { NavFlowFields } from './NavFlowFields';
 import { createDefaultSeed, createMulberry32, RngFn } from './prng';
 import { SpatialHash } from './SpatialHash';
@@ -42,6 +42,7 @@ export class AntColonyEngine {
 
   public readonly width = GRID_W;
   public readonly height = GRID_H;
+  public readonly depth = GRID_D;
   public seed: number;
   private rng: RngFn;
 
@@ -250,7 +251,8 @@ export class AntColonyEngine {
           this.nectarPct = clamp(this.nectarPct + used * 0.45, 0, 100);
         }
       },
-      onDepositSoilMound: (entX) => this.terrain.depositSoilOnMound(entX, this.rng),
+      onDepositSoilMound: (entX, entZ) =>
+        this.terrain.depositSoilOnMound(entX, entZ, this.substrateId, this.rng),
       onAntDied: (ant) => {
         deadAntIds?.add(ant.id);
         this.handleAntDeath(ant);
@@ -272,10 +274,11 @@ export class AntColonyEngine {
     }
 
     if (this.wasteItems.length < 40) {
+      const surfY = this.terrain.getSurfaceY(ant.x, ant.z);
       const floorY =
-        ant.y <= this.terrain.getSurfaceY(ant.x) + 0.5
-          ? this.terrain.getSurfaceY(ant.x) - 0.45
-          : this.terrain.findFloorY(ant.x, ant.y) - 0.5;
+        ant.y <= surfY + 0.5
+          ? surfY - 0.35
+          : this.terrain.findFloorY(ant.x, ant.y, ant.z) - 0.4;
       this.wasteItems.push({
         id: this.nextWasteId++,
         kind: 'corpse',
@@ -335,14 +338,15 @@ export class AntColonyEngine {
     const spec = SPECIES_MAP[this.speciesId];
     const behaviorCtx = this.createBehaviorContext();
 
-    // 1. Spawn Royal Queen on the Royal Chamber floor
-    const queenFloorY = this.terrain.findFloorY(queenChamber.x, queenChamber.y);
+    // 1. Spawn Royal Queen on the 3D Royal Chamber floor
+    const queenFloorY = this.terrain.findFloorY(queenChamber.x, queenChamber.y, queenChamber.z);
     const queen = createAnt(
       this.nextAntId++,
       'queen',
       'queen',
       queenChamber.x,
-      queenFloorY - 1.45,
+      queenFloorY - 1.0,
+      queenChamber.z,
       this.rng
     );
     queen.task = 'laying_eggs';
@@ -350,8 +354,8 @@ export class AntColonyEngine {
     queen.logMessage = 'Resting on royal chamber floor; attended by nurse retinue.';
     this.ants.push(queen);
 
-    // 2. Spawn Workers & Polymorphic Soldiers
-    const initialWorkers = demoMode ? 88 : 30;
+    // 2. Spawn Workers & Polymorphic Soldiers across the 3D tunnel network
+    const initialWorkers = demoMode ? 92 : 32;
     const majorCount = Math.max(3, Math.round(initialWorkers * spec.majorRatio));
     const minorCount = initialWorkers - majorCount;
 
@@ -359,11 +363,13 @@ export class AntColonyEngine {
       const pos = this.terrain.randomGroundedPoint(this.rng);
       const roleRoll = i % 10;
       const role: AntRole = roleRoll < 4 ? 'forager' : roleRoll < 7 ? 'excavator' : 'nurse';
-      const ant = createAnt(this.nextAntId++, 'minor', role, pos.x, pos.y, this.rng);
+      const ant = createAnt(this.nextAntId++, 'minor', role, pos.x, pos.y, pos.z, this.rng);
       if (i < 4) {
-        const nx = nurseryChamber.x + (this.rng() - 0.5) * 10;
+        const nx = clamp(nurseryChamber.x + (this.rng() - 0.5) * 6, 3, GRID_W - 4);
+        const nz = clamp(nurseryChamber.z + (this.rng() - 0.5) * 6, 3, GRID_D - 4);
         ant.x = nx;
-        ant.y = this.terrain.findFloorY(nx, nurseryChamber.y) - 0.95;
+        ant.z = nz;
+        ant.y = this.terrain.findFloorY(nx, nurseryChamber.y, nz) - 0.75;
         ant.sclerotization = 0.28 + this.rng() * 0.25;
         ant.ageHours = 1 + this.rng() * 3;
         ant.role = 'nurse';
@@ -375,14 +381,18 @@ export class AntColonyEngine {
     for (let i = 0; i < majorCount; i++) {
       const nearEntrance = i % 2 === 0;
       const rawPos = nearEntrance
-        ? { x: Math.round(GRID_W * 0.5) + (this.rng() - 0.5) * 3, y: 34 + this.rng() * 10 }
+        ? {
+            x: Math.round(GRID_W * 0.5) + (this.rng() - 0.5) * 3,
+            y: 19 + this.rng() * 7,
+            z: Math.round(GRID_D * 0.56) + (this.rng() - 0.5) * 3,
+          }
         : this.terrain.randomGroundedPoint(this.rng);
-      const pos = this.terrain.isAir(rawPos.x, rawPos.y)
+      const pos = this.terrain.isAir(rawPos.x, rawPos.y, rawPos.z)
         ? rawPos
         : this.terrain.randomGroundedPoint(this.rng);
-      const ant = createAnt(this.nextAntId++, 'major', 'soldier', pos.x, pos.y, this.rng);
+      const ant = createAnt(this.nextAntId++, 'major', 'soldier', pos.x, pos.y, pos.z, this.rng);
       ant.task = 'patrolling';
-      ant.logMessage = 'Guarding upper entrance shaft with mandibles primed.';
+      ant.logMessage = 'Guarding upper 3D entrance shaft with mandibles primed.';
       this.ants.push(ant);
     }
 
@@ -393,35 +403,37 @@ export class AntColonyEngine {
       this.selectedAntId = defaultWorker.id;
     }
 
-    // 3. Seed Brood cluster in Nursery
+    // 3. Seed Brood cluster in 3D Nursery
     this.broodSystem.seedInitialBrood(nurseryChamber, this.terrain, demoMode, this.rng);
 
-    // 4. Seed surface food drops & initial pheromone trails
-    const [f1x, f2x, f3x] = [52, 126, 158];
+    // 4. Seed 3D surface food drops & initial 3D pheromone trails
+    const f1 = { x: 24, z: 38 };
+    const f2 = { x: 60, z: 42 };
+    const f3 = { x: 54, z: 18 };
     this.foodDrops.push(
       {
         id: this.nextFoodId++,
-        x: f1x,
-        y: this.terrain.surfaceY[f1x] - 0.45,
-        z: (this.rng() - 0.5) * 0.35,
+        x: f1.x,
+        y: this.terrain.getSurfaceY(f1.x, f1.z) - 0.35,
+        z: f1.z,
         amount: 30,
         maxAmount: 30,
         kind: 'honeydew',
       },
       {
         id: this.nextFoodId++,
-        x: f2x,
-        y: this.terrain.surfaceY[f2x] - 0.45,
-        z: (this.rng() - 0.5) * 0.35,
+        x: f2.x,
+        y: this.terrain.getSurfaceY(f2.x, f2.z) - 0.35,
+        z: f2.z,
         amount: 26,
         maxAmount: 26,
         kind: spec.hasFungusGarden ? 'leaf' : 'seed',
       },
       {
         id: this.nextFoodId++,
-        x: f3x,
-        y: this.terrain.surfaceY[f3x] - 0.45,
-        z: (this.rng() - 0.5) * 0.35,
+        x: f3.x,
+        y: this.terrain.getSurfaceY(f3.x, f3.z) - 0.35,
+        z: f3.z,
         amount: 22,
         maxAmount: 22,
         kind: spec.hasFungusGarden ? 'leaf' : 'protein',
@@ -429,21 +441,39 @@ export class AntColonyEngine {
     );
 
     const entX = Math.round(GRID_W * 0.5);
-    const entY = this.terrain.surfaceY[entX];
-    this.fields.seedPheromoneLine(entX, entY, f1x, this.terrain.surfaceY[f1x], 'food', 0.58);
-    this.fields.seedPheromoneLine(entX, entY, f2x, this.terrain.surfaceY[f2x], 'food', 0.42);
-    this.fields.seedPheromoneLine(entX, entY, granaryChamber.x, granaryChamber.y, 'home', 0.62);
-    this.fields.seedPheromoneLine(entX, entY, queenChamber.x, queenChamber.y, 'home', 0.55);
+    const entZ = Math.round(GRID_D * 0.56);
+    const entY = this.terrain.getSurfaceY(entX, entZ);
     this.fields.seedPheromoneLine(
-      nurseryChamber.x,
-      nurseryChamber.y,
-      nurseryChamber.x + 2,
-      nurseryChamber.y,
-      'brood',
-      0.8
+      entX, entY, entZ,
+      f1.x, this.terrain.getSurfaceY(f1.x, f1.z), f1.z,
+      'food', 0.58
+    );
+    this.fields.seedPheromoneLine(
+      entX, entY, entZ,
+      f2.x, this.terrain.getSurfaceY(f2.x, f2.z), f2.z,
+      'food', 0.42
+    );
+    this.fields.seedPheromoneLine(
+      entX, entY, entZ,
+      granaryChamber.x, granaryChamber.y, granaryChamber.z,
+      'home', 0.62
+    );
+    this.fields.seedPheromoneLine(
+      entX, entY, entZ,
+      queenChamber.x, queenChamber.y, queenChamber.z,
+      'home', 0.55
+    );
+    this.fields.seedPheromoneLine(
+      nurseryChamber.x, nurseryChamber.y, nurseryChamber.z,
+      nurseryChamber.x + 1, nurseryChamber.y, nurseryChamber.z,
+      'brood', 0.8
     );
     if (spec.hasFungusGarden) {
-      this.fields.seedPheromoneLine(entX, entY, deepChamber.x, deepChamber.y, 'food', 0.45);
+      this.fields.seedPheromoneLine(
+        entX, entY, entZ,
+        deepChamber.x, deepChamber.y, deepChamber.z,
+        'food', 0.45
+      );
     }
 
     // 5. Seed Field Log
@@ -510,29 +540,29 @@ export class AntColonyEngine {
     }
   }
 
-  // Terrain & navigation query delegates
-  public findFloorY(gx: number, gy: number): number {
-    return this.terrain.findFloorY(gx, gy);
+  // Terrain & navigation query delegates (3D with center-Z defaults for convenience)
+  public findFloorY(gx: number, gy: number, gz = GRID_D * 0.5): number {
+    return this.terrain.findFloorY(gx, gy, gz);
   }
-  public isAir(gx: number, gy: number): boolean {
-    return this.terrain.isAir(gx, gy);
+  public isAir(gx: number, gy: number, gz = GRID_D * 0.5): boolean {
+    return this.terrain.isAir(gx, gy, gz);
   }
-  public isSoil(gx: number, gy: number): boolean {
-    return this.terrain.isSoil(gx, gy);
+  public isSoil(gx: number, gy: number, gz = GRID_D * 0.5): boolean {
+    return this.terrain.isSoil(gx, gy, gz);
   }
   public gridYToDepthCm(gy: number): number {
     return this.terrain.gridYToDepthCm(gy);
   }
-  public getSurfaceY(gx: number): number {
-    return this.terrain.getSurfaceY(gx);
+  public getSurfaceY(gx: number, gz = GRID_D * 0.5): number {
+    return this.terrain.getSurfaceY(gx, gz);
   }
-  public getSurfaceDistance(gx: number, gy: number): number {
-    return this.nav.getSurfaceDistance(gx, gy);
+  public getSurfaceDistance(gx: number, gy: number, gz = GRID_D * 0.5): number {
+    return this.nav.getSurfaceDistance(gx, gy, gz);
   }
-  public getLocalTemperatureC(gx: number, gy: number): number {
+  public getLocalTemperatureC(gx: number, gy: number, gz = GRID_D * 0.5): number {
     return this.fields.getLocalTemperatureC(
       gy,
-      this.terrain.getSurfaceY(gx),
+      this.terrain.getSurfaceY(gx, gz),
       this.temperatureC,
       gx,
       this.heatingPad
@@ -557,97 +587,118 @@ export class AntColonyEngine {
     return next;
   }
 
-  /** Interactive Fill / Pack Soil Tool */
-  public packSoilAt(gx: number, gy: number, radius = 4.6): number {
-    const clampedX = clamp(gx, 6, GRID_W - 7);
-    const clampedY = clamp(gy, SURFACE_BASE_Y, GRID_H - 7);
-    const added = this.terrain.packSmoothOval(clampedX, clampedY, radius, radius * 0.9);
+  /** Interactive 3D Fill / Pack Soil Tool */
+  public packSoilAt(gx: number, gy: number, radius = 3.2, gz = GRID_D * 0.5): number {
+    const clampedX = clamp(gx, 3, GRID_W - 4);
+    const clampedY = clamp(gy, SURFACE_BASE_Y, GRID_H - 4);
+    const clampedZ = clamp(gz, 3, GRID_D - 4);
+    const added = this.terrain.packSmoothEllipsoid3D(
+      clampedX,
+      clampedY,
+      clampedZ,
+      radius,
+      radius * 0.9,
+      radius
+    );
     if (added > 0) {
       this.nav.markDirty(true);
-      const sub = SUBSTRATE_MAP[this.substrateId];
-      const count = Math.min(18, Math.max(4, Math.floor(added * 0.35)));
-      for (let i = 0; i < count; i++) {
-        this.particles.push({
-          x: clampedX + (this.rng() - 0.5) * radius * 1.1,
-          y: clampedY + (this.rng() - 0.5) * radius * 0.9,
-          z: (this.rng() - 0.5) * 0.6,
-          vx: (this.rng() - 0.5) * 8,
-          vy: -2 - this.rng() * 6,
-          vz: (this.rng() - 0.5) * 1.8,
-          life: 0,
-          maxLife: 0.38 + this.rng() * 0.3,
-          color: sub.strataColors[Math.floor(this.rng() * sub.strataColors.length)],
-          size: 0.2 + this.rng() * 0.2,
-          kind: 'soil',
-        });
-      }
+      this.terrain.spawnFineGrains(
+        clampedX,
+        clampedY,
+        clampedZ,
+        Math.min(28, Math.max(8, Math.floor(added * 0.25))),
+        this.substrateId,
+        this.rng,
+        radius * 0.8,
+        1.5
+      );
 
-      // Gently nudge any ants caught inside newly packed soil to nearby open air
+      // Gently nudge any ants caught inside newly packed 3D soil to nearby open air
       for (const ant of this.ants) {
-        if (!this.terrain.isSoil(ant.x, ant.y)) continue;
+        if (!this.terrain.isSoil(ant.x, ant.y, ant.z)) continue;
         let escaped = false;
-        for (let r = 2; r <= 12 && !escaped; r += 2) {
+        for (let r = 1.5; r <= 9 && !escaped; r += 1.5) {
           for (let a = 0; a < 8; a++) {
             const ang = (a / 8) * Math.PI * 2;
-            const nx = clamp(ant.x + Math.cos(ang) * r, 5, GRID_W - 6);
-            const ny = clamp(ant.y + Math.sin(ang) * r, 5, GRID_H - 6);
-            if (this.terrain.isAir(nx, ny)) {
+            const nx = clamp(ant.x + Math.cos(ang) * r, 3, GRID_W - 4);
+            const nz = clamp(ant.z + Math.sin(ang) * r, 3, GRID_D - 4);
+            const ny = clamp(ant.y - r * 0.4, 3, GRID_H - 4);
+            if (this.terrain.isAir(nx, ny, nz)) {
               ant.x = nx;
               ant.y = ny;
+              ant.z = nz;
               escaped = true;
               break;
             }
           }
         }
         if (!escaped) {
-          ant.y = this.terrain.getSurfaceY(ant.x) - 0.85;
+          ant.y = this.terrain.getSurfaceY(ant.x, ant.z) - 0.55;
         }
       }
     }
     return added;
   }
 
-  /** Interactive Dig Tool */
-  public carveAt(gx: number, gy: number, radius = 5.4, registerChamber = true): number {
-    const clampedX = clamp(gx, 6, GRID_W - 7);
-    const clampedY = clamp(gy, SURFACE_BASE_Y - 2, GRID_H - 7);
+  /** Interactive 3D Dig Tool */
+  public carveAt(
+    gx: number,
+    gy: number,
+    radius = 3.4,
+    registerChamber = true,
+    gz = GRID_D * 0.5
+  ): number {
+    const clampedX = clamp(gx, 3, GRID_W - 4);
+    const clampedY = clamp(gy, SURFACE_BASE_Y - 1, GRID_H - 4);
+    const clampedZ = clamp(gz, 3, GRID_D - 4);
     const removed =
-      radius >= 6.5
-        ? this.terrain.carveOrganicChamber(clampedX, clampedY, radius * 1.15, radius * 0.78)
-        : this.terrain.carveSmoothOval(clampedX, clampedY, radius, radius * 0.88, true);
+      radius >= 4.2
+        ? this.terrain.carveOrganicChamber3D(
+            clampedX,
+            clampedY,
+            clampedZ,
+            radius * 1.12,
+            radius * 0.78,
+            radius * 1.05
+          )
+        : this.terrain.carveSmoothEllipsoid3D(
+            clampedX,
+            clampedY,
+            clampedZ,
+            radius,
+            radius * 0.88,
+            radius,
+            true
+          );
 
     if (removed > 0) {
       this.nav.markDirty(true);
-      const sub = SUBSTRATE_MAP[this.substrateId];
-      const particleCount = Math.min(28, Math.max(6, Math.floor(removed * 0.45)));
-      for (let i = 0; i < particleCount; i++) {
-        this.particles.push({
-          x: clampedX + (this.rng() - 0.5) * radius * 1.2,
-          y: clampedY + (this.rng() - 0.5) * radius,
-          z: (this.rng() - 0.5) * 0.75,
-          vx: (this.rng() - 0.5) * 18,
-          vy: -5 - this.rng() * 14,
-          vz: (this.rng() - 0.5) * 3.2,
-          life: 0,
-          maxLife: 0.5 + this.rng() * 0.45,
-          color: sub.strataColors[Math.floor(this.rng() * sub.strataColors.length)],
-          size: 0.22 + this.rng() * 0.28,
-          kind: 'soil',
-        });
-      }
+      // Spawn a rich cascade of fine physically-simulated sand grains!
+      this.terrain.spawnFineGrains(
+        clampedX,
+        clampedY,
+        clampedZ,
+        Math.min(48, Math.max(12, Math.floor(removed * 0.35))),
+        this.substrateId,
+        this.rng,
+        radius * 0.85,
+        2.2
+      );
 
       const qc = this.chambers[0];
       const nc = this.chambers[1];
       if (
-        (qc && dist(clampedX, clampedY, qc.x, qc.y) < 18) ||
-        (nc && dist(clampedX, clampedY, nc.x, nc.y) < 16)
+        (qc && dist3(clampedX, clampedY, clampedZ, qc.x, qc.y, qc.z) < 12) ||
+        (nc && dist3(clampedX, clampedY, clampedZ, nc.x, nc.y, nc.z) < 11)
       ) {
-        this.triggerAlarm(clampedX, clampedY);
+        this.triggerAlarm(clampedX, clampedY, clampedZ);
       }
 
-      if (registerChamber && removed >= 20) {
-        const nearExisting = this.chambers.some((c) => dist(c.x, c.y, clampedX, clampedY) < 16);
-        if (!nearExisting && clampedY > SURFACE_BASE_Y + 8) {
+      if (registerChamber && removed >= 40) {
+        const nearExisting = this.chambers.some(
+          (c) => dist3(c.x, c.y, c.z, clampedX, clampedY, clampedZ) < 11
+        );
+        if (!nearExisting && clampedY > SURFACE_BASE_Y + 5) {
           this.excavatedChamberCounter++;
           const depthCm = this.terrain.gridYToDepthCm(clampedY);
           this.chambers.push({
@@ -656,11 +707,12 @@ export class AntColonyEngine {
             kind: 'excavated',
             x: clampedX,
             y: clampedY,
+            z: clampedZ,
             radius,
             depthCm,
           });
           this.addLog(
-            `New chamber sculpted at depth -${depthCm.toFixed(1)} cm. Scouts investigating.`,
+            `New 3D chamber sculpted at depth -${depthCm.toFixed(1)} cm. Scouts investigating.`,
             'excavate'
           );
 
@@ -668,8 +720,9 @@ export class AntColonyEngine {
             if (ant.caste === 'minor' && ant.carrying === 'none' && this.rng() < 0.16) {
               ant.targetX = clampedX;
               ant.targetY = clampedY;
+              ant.targetZ = clampedZ;
               ant.task = 'digging';
-              ant.logMessage = `Surveying newly excavated chamber at -${depthCm.toFixed(1)} cm.`;
+              ant.logMessage = `Surveying newly excavated 3D chamber at -${depthCm.toFixed(1)} cm.`;
             }
           }
         }
@@ -679,20 +732,21 @@ export class AntColonyEngine {
     return removed;
   }
 
-  /** Trigger alarm pheromone pulse; emits a diffusing plume that dynamically mobilizes nearby soldiers */
-  public triggerAlarm(gx: number, gy: number): void {
+  /** Trigger 3D alarm pheromone pulse */
+  public triggerAlarm(gx: number, gy: number, gz = GRID_D * 0.5): void {
     this.alarmLevel = Math.min(1, this.alarmLevel + 0.65);
-    this.fields.emitRadialPheromone(gx, gy, 'alarm', 10, 1.0);
+    this.fields.emitRadialPheromone(gx, gy, gz, 'alarm', 8, 1.0);
 
     let rallied = 0;
     for (const ant of this.ants) {
-      if (ant.caste === 'major' && dist(ant.x, ant.y, gx, gy) < 28 && rallied < 2) {
+      if (ant.caste === 'major' && dist3(ant.x, ant.y, ant.z, gx, gy, gz) < 22 && rallied < 2) {
         ant.task = 'alarm_response';
         ant.targetX = gx;
         ant.targetY = gy;
+        ant.targetZ = gz;
         ant.stateTimer = 8;
         ant.mandibleOpen = 1;
-        ant.logMessage = 'Responding to alarm pheromone pulse with mandibles flared!';
+        ant.logMessage = 'Responding to 3D alarm pheromone pulse with mandibles flared!';
         rallied++;
       }
     }
@@ -704,29 +758,29 @@ export class AntColonyEngine {
     );
   }
 
-  /** Interactive Feed Tool (Honeydew, Seeds, Protein, Leaf Cuttings) */
-  public dropFoodAt(gx: number, gy: number, kind: FoodKind = 'honeydew'): void {
-    const cx = clamp(gx, 8, GRID_W - 9);
-    let cy = clamp(gy, 4, GRID_H - 8);
+  /** Interactive 3D Feed Tool (Honeydew, Seeds, Protein, Leaf Cuttings) */
+  public dropFoodAt(gx: number, gy: number, kind: FoodKind = 'honeydew', gz = GRID_D * 0.56): void {
+    const cx = clamp(gx, 4, GRID_W - 5);
+    const cz = clamp(gz, 4, GRID_D - 5);
+    let cy = clamp(gy, 2, GRID_H - 5);
 
-    const surf = this.terrain.getSurfaceY(cx);
-    if (cy < surf || this.terrain.isSoil(cx, cy)) {
-      cy = surf - 0.45;
+    const surf = this.terrain.getSurfaceY(cx, cz);
+    if (cy < surf || this.terrain.isSoil(cx, cy, cz)) {
+      cy = surf - 0.35;
     } else {
-      cy = this.terrain.findFloorY(cx, cy) - 0.55;
+      cy = this.terrain.findFloorY(cx, cy, cz) - 0.4;
     }
 
     this.foodDrops.push({
       id: this.nextFoodId++,
       x: cx,
       y: cy,
-      z: (this.rng() - 0.5) * 0.45,
+      z: cz,
       amount: 32,
       maxAmount: 32,
       kind,
     });
 
-    // Reserves only increase when foragers actually harvest and deliver to Granary / Fungus Garden
     if (kind === 'honeydew') {
       this.addLog('Golden honeydew droplet placed. Foragers following scent plume.', 'forage');
     } else if (kind === 'seed') {
@@ -737,7 +791,7 @@ export class AntColonyEngine {
       this.addLog('Fresh leaf cuttings dropped on moss. Workers slicing fragments.', 'forage');
     }
 
-    this.fields.emitRadialPheromone(cx, cy, 'food', 5, 0.72);
+    this.fields.emitRadialPheromone(cx, cy, cz, 'food', 4, 0.72);
 
     let alerted = 0;
     for (const ant of this.ants) {
@@ -745,28 +799,31 @@ export class AntColonyEngine {
         ant.task = 'foraging';
         ant.targetX = cx;
         ant.targetY = cy;
+        ant.targetZ = cz;
         ant.logMessage = `Sensing fresh ${kind} aroma. Marching to harvest.`;
         alerted++;
       }
     }
   }
 
-  /** Interactive Mist Tool (localized or global terrarium misting) */
-  public mistAt(gx?: number): void {
-    const centerX = gx !== undefined ? clamp(gx, 14, GRID_W - 14) : GRID_W * 0.5;
-    const spread = gx !== undefined ? 28 : GRID_W * 0.45;
+  /** Interactive 3D Mist Tool (localized or global terrarium misting) */
+  public mistAt(gx?: number, gz?: number): void {
+    const centerX = gx !== undefined ? clamp(gx, 6, GRID_W - 6) : GRID_W * 0.5;
+    const centerZ = gz !== undefined ? clamp(gz, 6, GRID_D - 6) : GRID_D * 0.5;
+    const spread = gx !== undefined ? 16 : GRID_W * 0.48;
     this.moisturePct = clamp(this.moisturePct + (gx !== undefined ? 4.5 : 7), 22, 96);
 
-    const count = gx !== undefined ? 26 : 48;
+    const count = gx !== undefined ? 28 : 54;
     for (let i = 0; i < count; i++) {
-      const px = clamp(centerX + (this.rng() - 0.5) * spread * 2, 6, GRID_W - 6);
+      const px = clamp(centerX + (this.rng() - 0.5) * spread * 1.8, 3, GRID_W - 4);
+      const pz = clamp(centerZ + (this.rng() - 0.5) * spread * 1.8, 3, GRID_D - 4);
       this.particles.push({
         x: px,
-        y: 3 + this.rng() * 12,
-        z: (this.rng() - 0.5) * 0.85,
-        vx: (this.rng() - 0.5) * 4,
-        vy: 8 + this.rng() * 9,
-        vz: (this.rng() - 0.5) * 1.4,
+        y: 2 + this.rng() * 7,
+        z: pz,
+        vx: (this.rng() - 0.5) * 3,
+        vy: 6 + this.rng() * 7,
+        vz: (this.rng() - 0.5) * 3,
         life: 0,
         maxLife: 1.0 + this.rng() * 0.8,
         color: 0xa5d8ff,
@@ -775,8 +832,8 @@ export class AntColonyEngine {
       });
     }
 
-    this.fields.applyMist(this.terrain, centerX, spread);
-    this.terrain.soilDirty = true;
+    this.fields.applyMist(this.terrain, centerX, centerZ, spread);
+    this.terrain.markAllChunksDirty();
 
     this.addLog(
       `Terrarium misted. Topsoil dampened; relative humidity ${Math.round(this.moisturePct)}%.`,
@@ -796,16 +853,19 @@ export class AntColonyEngine {
       focus === 'balanced'
         ? 'Balanced foraging, gallery excavation, and brood care.'
         : focus === 'excavate'
-          ? 'Excavation surge: workers expanding deep subterranean vaults.'
+          ? 'Excavation surge: workers expanding deep 3D subterranean vaults.'
           : 'Foraging surge: maximizing surface nectar, seed & leaf intake.';
     this.addLog(`Colony directive: ${label}`, 'social');
   }
 
-  public selectAntNear(gx: number, gy: number): AntEntity | null {
+  public selectAntNear(gx: number, gy: number, gz?: number): AntEntity | null {
     let best: AntEntity | null = null;
-    let bestD = 15;
+    let bestD = 12;
     for (const ant of this.ants) {
-      const d = dist(ant.x, ant.y, gx, gy);
+      const d =
+        gz !== undefined
+          ? dist3(ant.x, ant.y, ant.z, gx, gy, gz)
+          : Math.hypot(ant.x - gx, ant.y - gy);
       if (d < bestD) {
         bestD = d;
         best = ant;
@@ -883,14 +943,17 @@ export class AntColonyEngine {
       this.fields.stepPheromonesAndMoisture(this.terrain, this.substrateId);
     }
 
-    // Subtle sand ceiling rounding/settling in very dry sandy loam
+    // Step fine 3D ballistic sand grains every tick!
+    this.terrain.stepFineGrains(dt, this.rng);
+
+    // Subtle 3D sand ceiling rounding/settling & granular avalanching
     this.collapseTickTimer += dt;
-    if (this.collapseTickTimer >= 2.2) {
+    if (this.collapseTickTimer >= 1.2) {
       this.collapseTickTimer = 0;
       const settled = this.terrain.stepGeotechnicalSettling(
         this.substrateId,
         this.moisturePct,
-        this.fields.moisture,
+        (x, y, z) => this.fields.sampleMoisture(x, y, z),
         this.rng,
         (p) => this.particles.push(p)
       );
@@ -937,8 +1000,8 @@ export class AntColonyEngine {
           queen.crop = Math.max(0.08, queen.crop - cropCost);
         }
       },
-      onEclose: (caste, role, x, y, nurseryName) => {
-        const newAnt = createAnt(this.nextAntId++, caste, role, x, y, this.rng);
+      onEclose: (caste, role, x, y, z, nurseryName) => {
+        const newAnt = createAnt(this.nextAntId++, caste, role, x, y, z, this.rng);
         newAnt.sclerotization = 0.22;
         newAnt.ageHours = 0;
         if (caste === 'minor') assignWorkerTask(newAnt, behaviorCtx);
@@ -964,6 +1027,14 @@ export class AntColonyEngine {
       }
     }
 
+    // Ensure no ant floats above the 3D topsoil if another ant dug or slumped soil beneath it this tick
+    for (const ant of this.ants) {
+      const sY = this.terrain.getSurfaceY(ant.x, ant.z);
+      if (ant.y < sY - 0.65) {
+        ant.y = sY - 0.3;
+      }
+    }
+
     if (deadAntIds.size > 0) {
       this.ants = this.ants.filter((a) => !deadAntIds.has(a.id));
       if (this.selectedAntId !== null && deadAntIds.has(this.selectedAntId)) {
@@ -976,10 +1047,11 @@ export class AntColonyEngine {
     for (let i = this.wasteItems.length - 1; i >= 0; i--) {
       const w = this.wasteItems[i];
       if (w.carriedByAntId === null) {
-        const surfY = this.terrain.getSurfaceY(w.x);
-        const floorY = w.y <= surfY + 0.5 ? surfY - 0.45 : this.terrain.findFloorY(w.x, w.y) - 0.5;
-        if (w.y < floorY - 0.25) {
-          w.y = Math.min(floorY, w.y + 18 * dt);
+        const surfY = this.terrain.getSurfaceY(w.x, w.z);
+        const floorY =
+          w.y <= surfY + 0.5 ? surfY - 0.35 : this.terrain.findFloorY(w.x, w.y, w.z) - 0.4;
+        if (w.y < floorY - 0.2) {
+          w.y = Math.min(floorY, w.y + 14 * dt);
         }
       }
       if (w.inCompost) {
@@ -995,16 +1067,16 @@ export class AntColonyEngine {
       this.particles.push(particle);
     });
 
-    // Settle food drops smoothly onto the floor below whenever underlying soil is excavated, and prune depleted drops
+    // Settle food drops smoothly onto the 3D floor below whenever underlying soil is excavated
     for (let i = this.foodDrops.length - 1; i >= 0; i--) {
       const f = this.foodDrops[i];
       if (f.amount <= 0) {
         this.foodDrops.splice(i, 1);
         continue;
       }
-      const floorY = this.terrain.findFloorY(f.x, f.y) - 0.45;
+      const floorY = this.terrain.findFloorY(f.x, f.y, f.z) - 0.35;
       if (f.y < floorY - 0.15) {
-        f.y = Math.min(floorY, f.y + 18 * dt);
+        f.y = Math.min(floorY, f.y + 14 * dt);
       }
     }
   }
@@ -1015,17 +1087,21 @@ export class AntColonyEngine {
       const p = this.particles[i];
       p.life += safeDt;
       if (p.kind === 'soil') {
-        p.vy += 38 * safeDt;
+        p.vy += 28 * safeDt;
       } else if (p.kind === 'mist') {
-        p.vy += 5 * safeDt;
+        p.vy += 4.5 * safeDt;
         p.vx *= 0.96;
+        p.vz *= 0.96;
       } else if (p.kind === 'nectar') {
-        p.vy -= 4 * safeDt;
+        p.vy -= 3 * safeDt;
       }
       p.x += p.vx * safeDt;
       p.y += p.vy * safeDt;
       p.z += p.vz * safeDt;
-      if (p.life >= p.maxLife || (p.kind === 'mist' && p.y > this.terrain.getSurfaceY(p.x) + 1.5)) {
+      if (
+        p.life >= p.maxLife ||
+        (p.kind === 'mist' && p.y > this.terrain.getSurfaceY(p.x, p.z) + 1.0)
+      ) {
         this.particles.splice(i, 1);
       }
     }

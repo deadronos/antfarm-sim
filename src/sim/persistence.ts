@@ -1,5 +1,5 @@
 import { AntColonyEngine } from './AntColonyEngine';
-import { GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP } from './config';
+import { FIELD_D, FIELD_H, FIELD_W, GRID_D, GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP } from './config';
 import { clamp } from './math';
 import { Pebble } from './TerrainGrid';
 import {
@@ -17,11 +17,11 @@ import {
   WasteItem,
 } from './types';
 
-export const PERSISTENCE_SCHEMA_VERSION = 1;
-export const AUTOSAVE_STORAGE_KEY = 'formicarium_lab_autosave_v1';
+export const PERSISTENCE_SCHEMA_VERSION = 2;
+export const AUTOSAVE_STORAGE_KEY = 'formicarium_lab_autosave_v2';
 
 export interface SerializedColonyV1 {
-  schemaVersion: 1;
+  schemaVersion: 2;
   savedAt: string;
   config: ColonyConfig;
   seed: number;
@@ -48,13 +48,14 @@ export interface SerializedColonyV1 {
   grid: {
     width: number;
     height: number;
-    /** Base64 of RLE-encoded 8-bit quantized soil density (0..255) */
+    depth: number;
+    /** Base64 of RLE-encoded 8-bit quantized 3D soil density (0..255) */
     soilRleB64: string;
-    /** Base64 of RLE-encoded 8-bit quantized subsurface moisture (0..255) */
+    /** Base64 of RLE-encoded 8-bit quantized 3D subsurface moisture (0..255) */
     moistureRleB64: string;
-    /** Base64 of RLE-encoded rockMask (0 or 1) */
+    /** Base64 of RLE-encoded 3D rockMask (0 or 1) */
     rockRleB64: string;
-    /** Rounded surfaceY profile */
+    /** Rounded 2D surfaceY heightmap (GRID_W * GRID_D) */
     surfaceY: number[];
     pebbles: Pebble[];
   };
@@ -188,6 +189,7 @@ export function serializeColony(engine: AntColonyEngine): SerializedColonyV1 {
     grid: {
       width: GRID_W,
       height: GRID_H,
+      depth: GRID_D,
       soilRleB64: encodeFloatGrid(engine.soil),
       moistureRleB64: encodeFloatGrid(engine.moisture),
       rockRleB64: encodeBytesRleBase64(engine.rockMask),
@@ -234,7 +236,7 @@ export function deserializeColony(
   if (!(speciesId in SPECIES_MAP) || !(substrateId in SUBSTRATE_MAP)) {
     return { ok: false, error: 'Snapshot contains unknown speciesId or substrateId.' };
   }
-  if (grid.width !== GRID_W || grid.height !== GRID_H) {
+  if (grid.width !== GRID_W || grid.height !== GRID_H || grid.depth !== GRID_D) {
     return { ok: false, error: 'Snapshot grid dimensions do not match this simulator build.' };
   }
   if (
@@ -242,7 +244,7 @@ export function deserializeColony(
     typeof grid.moistureRleB64 !== 'string' ||
     typeof grid.rockRleB64 !== 'string' ||
     !Array.isArray(grid.surfaceY) ||
-    grid.surfaceY.length !== GRID_W
+    grid.surfaceY.length !== GRID_W * GRID_D
   ) {
     return { ok: false, error: 'Snapshot terrain grids are malformed.' };
   }
@@ -255,16 +257,18 @@ export function deserializeColony(
     return { ok: false, error: 'Snapshot entity arrays are malformed.' };
   }
 
-  // Decode grids into temporary buffers first so a corrupt payload never partially mutates engine
-  const nextSoil = new Float32Array(GRID_W * GRID_H);
-  const nextMoisture = new Float32Array(GRID_W * GRID_H);
+  // Decode 3D grids into temporary buffers first so a corrupt payload never partially mutates engine
+  const voxelTotal = GRID_W * GRID_H * GRID_D;
+  const fieldTotal = FIELD_W * FIELD_H * FIELD_D;
+  const nextSoil = new Float32Array(voxelTotal);
+  const nextMoisture = new Float32Array(fieldTotal);
   if (!decodeFloatGrid(grid.soilRleB64, nextSoil)) {
     return { ok: false, error: 'Failed to decode soil terrain grid.' };
   }
   if (!decodeFloatGrid(grid.moistureRleB64, nextMoisture)) {
     return { ok: false, error: 'Failed to decode moisture field.' };
   }
-  const nextRock = decodeBytesRleBase64(grid.rockRleB64, GRID_W * GRID_H);
+  const nextRock = decodeBytesRleBase64(grid.rockRleB64, voxelTotal);
   if (!nextRock) {
     return { ok: false, error: 'Failed to decode rock mask.' };
   }
@@ -288,9 +292,9 @@ export function deserializeColony(
   engine.soil.set(nextSoil);
   engine.moisture.set(nextMoisture);
   engine.rockMask.set(nextRock);
-  for (let i = 0; i < GRID_W; i++) {
+  for (let i = 0; i < GRID_W * GRID_D; i++) {
     const sy = Number(grid.surfaceY[i]);
-    engine.surfaceY[i] = Number.isFinite(sy) ? clamp(sy, 6, GRID_H - 10) : engine.surfaceY[i];
+    engine.surfaceY[i] = Number.isFinite(sy) ? clamp(sy, 4, GRID_H - 6) : engine.surfaceY[i];
   }
   engine.terrain.pebbles = Array.isArray(grid.pebbles)
     ? (grid.pebbles as Pebble[]).map((p) => ({ ...p }))
@@ -330,8 +334,7 @@ export function deserializeColony(
       ? payload.selectedAntId
       : engine.ants[1]?.id ?? engine.ants[0]?.id ?? null;
 
-  engine.terrain.soilDirty = true;
-  engine.terrain.surfaceDirty = true;
+  engine.terrain.markAllChunksDirty();
   engine.terrain.terrainVersion++;
   engine.fields.moistureDirty = true;
   engine.nav.rebuild(engine.terrain, engine.chambers);

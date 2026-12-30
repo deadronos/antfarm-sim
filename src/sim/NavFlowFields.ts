@@ -1,12 +1,25 @@
-import { GRID_H, GRID_W } from './config';
-import { clamp, dist } from './math';
+import { FIELD_D, FIELD_H, FIELD_W, GRID_D, GRID_H, GRID_W } from './config';
+import { clamp, dist3 } from './math';
 import { TerrainGrid } from './TerrainGrid';
 import { AntEntity, Chamber } from './types';
 
+export interface SurfaceEntrance {
+  x: number;
+  z: number;
+}
+
+/**
+ * Full 3D BFS Navigation Flow Fields on the 42 x 32 x 30 3D cavity grid.
+ * Guides ants smoothly through winding 3D helical tunnels, vertical shafts,
+ * and multi-level chambers in X, Y, and Z!
+ */
 export class NavFlowFields {
   private navDirty = true;
   private navImmediate = false;
   private navRebuildCooldown = 0;
+
+  private readonly sliceSize = FIELD_W * FIELD_H;
+  private readonly totalSize = FIELD_W * FIELD_H * FIELD_D;
 
   private readonly distToSurface: Int16Array;
   private readonly distToGranary: Int16Array;
@@ -14,18 +27,22 @@ export class NavFlowFields {
   private readonly distToQueen: Int16Array;
   private readonly distToFungus: Int16Array;
   private readonly distToCompost: Int16Array;
-  private surfaceEntrances: number[] = [Math.round(GRID_W * 0.5)];
+  private readonly passable: Uint8Array;
   private readonly bfsQueue: Int32Array;
 
+  public surfaceEntrances: SurfaceEntrance[] = [
+    { x: Math.round(GRID_W * 0.5), z: Math.round(GRID_D * 0.56) },
+  ];
+
   constructor() {
-    const size = GRID_W * GRID_H;
-    this.distToSurface = new Int16Array(size);
-    this.distToGranary = new Int16Array(size);
-    this.distToNursery = new Int16Array(size);
-    this.distToQueen = new Int16Array(size);
-    this.distToFungus = new Int16Array(size);
-    this.distToCompost = new Int16Array(size);
-    this.bfsQueue = new Int32Array(size);
+    this.distToSurface = new Int16Array(this.totalSize);
+    this.distToGranary = new Int16Array(this.totalSize);
+    this.distToNursery = new Int16Array(this.totalSize);
+    this.distToQueen = new Int16Array(this.totalSize);
+    this.distToFungus = new Int16Array(this.totalSize);
+    this.distToCompost = new Int16Array(this.totalSize);
+    this.passable = new Uint8Array(this.totalSize);
+    this.bfsQueue = new Int32Array(this.totalSize);
   }
 
   public reset(): void {
@@ -39,7 +56,7 @@ export class NavFlowFields {
     if (immediate) this.navImmediate = true;
   }
 
-  /** P0 optimization: throttle background BFS rebuilds to 4 Hz unless interactive dig demands immediate update */
+  /** Throttled 4Hz background BFS rebuilds unless interactive sculpt demands immediate update */
   public tickAndRebuildIfNeeded(dt: number, terrain: TerrainGrid, chambers: Chamber[]): void {
     this.navRebuildCooldown = Math.max(0, this.navRebuildCooldown - dt);
     if (this.navDirty && (this.navImmediate || this.navRebuildCooldown <= 0)) {
@@ -47,25 +64,32 @@ export class NavFlowFields {
     }
   }
 
-  public findNearestEntranceX(gx: number): number {
-    if (this.surfaceEntrances.length === 0) return Math.round(GRID_W * 0.5);
-    let bestX = this.surfaceEntrances[0];
-    let bestD = Math.abs(gx - bestX);
+  public findNearestEntrance(gx: number, gz: number): SurfaceEntrance {
+    if (this.surfaceEntrances.length === 0) {
+      return { x: Math.round(GRID_W * 0.5), z: Math.round(GRID_D * 0.56) };
+    }
+    let best = this.surfaceEntrances[0];
+    let bestD2 = (gx - best.x) ** 2 + (gz - best.z) ** 2;
     for (let i = 1; i < this.surfaceEntrances.length; i++) {
-      const d = Math.abs(gx - this.surfaceEntrances[i]);
-      if (d < bestD) {
-        bestD = d;
-        bestX = this.surfaceEntrances[i];
+      const e = this.surfaceEntrances[i];
+      const d2 = (gx - e.x) ** 2 + (gz - e.z) ** 2;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = e;
       }
     }
-    return bestX;
+    return best;
   }
 
-  /** Returns BFS steps to nearest surface entrance (-1 if unreachable/solid). */
-  public getSurfaceDistance(gx: number, gy: number): number {
-    const ix = clamp(Math.floor(gx), 0, GRID_W - 1);
-    const iy = clamp(Math.floor(gy), 0, GRID_H - 1);
-    return this.distToSurface[iy * GRID_W + ix];
+  public findNearestEntranceX(gx: number, gz = GRID_D * 0.5): number {
+    return this.findNearestEntrance(gx, gz).x;
+  }
+
+  public getSurfaceDistance(gx: number, gy: number, gz = GRID_D * 0.5): number {
+    const fx = clamp(Math.floor((gx / GRID_W) * FIELD_W), 0, FIELD_W - 1);
+    const fy = clamp(Math.floor((gy / GRID_H) * FIELD_H), 0, FIELD_H - 1);
+    const fz = clamp(Math.floor((gz / GRID_D) * FIELD_D), 0, FIELD_D - 1);
+    return this.distToSurface[(fz * FIELD_H + fy) * FIELD_W + fx];
   }
 
   public getFieldForAnt(
@@ -90,22 +114,21 @@ export class NavFlowFields {
     if (ant.task === 'tending_brood' || ant.task === 'carrying_brood') {
       const qc = chambers[0];
       const nc = chambers[1];
-      if (qc && dist(ant.targetX, ant.targetY, qc.x, qc.y) < 15) {
+      if (qc && dist3(ant.targetX, ant.targetY, ant.targetZ, qc.x, qc.y, qc.z) < 12) {
         return this.distToQueen;
       }
-      if (nc && dist(ant.targetX, ant.targetY, nc.x, nc.y) < 15) {
+      if (nc && dist3(ant.targetX, ant.targetY, ant.targetZ, nc.x, nc.y, nc.z) < 12) {
         return this.distToNursery;
       }
-      // Upper thermoregulation chambers use smooth direct steering + whisker wall-following
       return ant.task === 'tending_brood' ? this.distToNursery : null;
     }
     if (ant.task === 'tending_fungus') {
       return this.distToFungus;
     }
     if (ant.task === 'patrolling' && chambers.length >= 3) {
-      const dQ = dist(ant.targetX, ant.targetY, chambers[0].x, chambers[0].y);
-      const dN = dist(ant.targetX, ant.targetY, chambers[1].x, chambers[1].y);
-      const dG = dist(ant.targetX, ant.targetY, chambers[2].x, chambers[2].y);
+      const dQ = dist3(ant.targetX, ant.targetY, ant.targetZ, chambers[0].x, chambers[0].y, chambers[0].z);
+      const dN = dist3(ant.targetX, ant.targetY, ant.targetZ, chambers[1].x, chambers[1].y, chambers[1].z);
+      const dG = dist3(ant.targetX, ant.targetY, ant.targetZ, chambers[2].x, chambers[2].y, chambers[2].z);
       if (dQ <= dN && dQ <= dG && dQ < 12) return this.distToQueen;
       if (dN <= dG && dN < 12) return this.distToNursery;
       if (dG < 12) return this.distToGranary;
@@ -119,27 +142,59 @@ export class NavFlowFields {
     this.navImmediate = false;
     this.navRebuildCooldown = 0.25;
 
-    const entrances: number[] = [];
-    let inMouth = false;
-    let mouthStart = 0;
-    for (let x = 4; x < GRID_W - 4; x++) {
-      const open = terrain.isOverTunnelMouth(x);
-      if (open && !inMouth) {
-        inMouth = true;
-        mouthStart = x;
-      } else if (!open && inMouth) {
-        inMouth = false;
-        entrances.push(Math.round((mouthStart + x - 1) * 0.5));
+    // 1. Build 3D passability mask (a half-res cell is passable if any of its 2x2x2 voxels is air)
+    const soil = terrain.soil;
+    const slice = terrain.sliceSize;
+    for (let fz = 0; fz < FIELD_D; fz++) {
+      const gz0 = fz * 2;
+      const gz1 = Math.min(GRID_D - 1, gz0 + 1);
+      const fzOff = fz * this.sliceSize;
+      for (let fy = 0; fy < FIELD_H; fy++) {
+        const gy0 = fy * 2;
+        const gy1 = Math.min(GRID_H - 1, gy0 + 1);
+        const fyOff = fzOff + fy * FIELD_W;
+        for (let fx = 0; fx < FIELD_W; fx++) {
+          const gx0 = fx * 2;
+          const gx1 = Math.min(GRID_W - 1, gx0 + 1);
+          const open =
+            soil[gz0 * slice + gy0 * GRID_W + gx0] < 0.52 ||
+            soil[gz0 * slice + gy0 * GRID_W + gx1] < 0.52 ||
+            soil[gz0 * slice + gy1 * GRID_W + gx0] < 0.52 ||
+            soil[gz1 * slice + gy0 * GRID_W + gx0] < 0.52 ||
+            soil[gz1 * slice + gy1 * GRID_W + gx1] < 0.52;
+          this.passable[fyOff + fx] = open ? 1 : 0;
+        }
       }
     }
-    if (inMouth) entrances.push(Math.round((mouthStart + GRID_W - 5) * 0.5));
-    this.surfaceEntrances = entrances.length > 0 ? entrances : [Math.round(GRID_W * 0.5)];
 
-    const surfaceSeeds: Array<[number, number]> = this.surfaceEntrances.map((ex) => [
-      ex,
-      Math.max(4, Math.floor(terrain.surfaceY[ex]) - 1),
-    ]);
-    this.computeBfsField(surfaceSeeds, this.distToSurface, terrain);
+    // 2. Discover 3D surface tunnel mouths across the 2D (x, z) surface
+    const entrances: SurfaceEntrance[] = [];
+    for (let gz = 4; gz < GRID_D - 4; gz += 3) {
+      for (let gx = 4; gx < GRID_W - 4; gx += 3) {
+        if (terrain.isOverTunnelMouth(gx, gz)) {
+          // Cluster nearby mouth cells into distinct entrances
+          const existing = entrances.find((e) => Math.hypot(e.x - gx, e.z - gz) < 8);
+          if (!existing) {
+            entrances.push({ x: gx, z: gz });
+          }
+        }
+      }
+    }
+    this.surfaceEntrances =
+      entrances.length > 0
+        ? entrances
+        : [{ x: Math.round(GRID_W * 0.5), z: Math.round(GRID_D * 0.56) }];
+
+    const toSeed = (gx: number, gy: number, gz: number): [number, number, number] => [
+      clamp(Math.floor((gx / GRID_W) * FIELD_W), 1, FIELD_W - 2),
+      clamp(Math.floor((gy / GRID_H) * FIELD_H), 1, FIELD_H - 2),
+      clamp(Math.floor((gz / GRID_D) * FIELD_D), 1, FIELD_D - 2),
+    ];
+
+    const surfaceSeeds = this.surfaceEntrances.map((e) =>
+      toSeed(e.x, Math.max(2, terrain.getSurfaceY(e.x, e.z) - 0.5), e.z)
+    );
+    this.computeBfs3D(surfaceSeeds, this.distToSurface);
 
     const queen = chambers[0];
     const nursery = chambers[1] || queen;
@@ -148,102 +203,143 @@ export class NavFlowFields {
     const compost = chambers.find((c) => c.kind === 'compost') || chambers[3] || queen;
 
     if (queen) {
-      const qy = Math.round(terrain.findFloorY(queen.x, queen.y) - 1.5);
-      this.computeBfsField([[Math.round(queen.x), qy]], this.distToQueen, terrain);
+      const qy = terrain.findFloorY(queen.x, queen.y, queen.z) - 1.0;
+      this.computeBfs3D([toSeed(queen.x, qy, queen.z)], this.distToQueen);
     }
     if (nursery) {
-      const ny = Math.round(terrain.findFloorY(nursery.x, nursery.y) - 1.5);
-      this.computeBfsField([[Math.round(nursery.x), ny]], this.distToNursery, terrain);
+      const ny = terrain.findFloorY(nursery.x, nursery.y, nursery.z) - 1.0;
+      this.computeBfs3D([toSeed(nursery.x, ny, nursery.z)], this.distToNursery);
     }
     if (granary) {
-      const gy = Math.round(terrain.findFloorY(granary.x, granary.y) - 1.5);
-      this.computeBfsField([[Math.round(granary.x), gy]], this.distToGranary, terrain);
+      const gy = terrain.findFloorY(granary.x, granary.y, granary.z) - 1.0;
+      this.computeBfs3D([toSeed(granary.x, gy, granary.z)], this.distToGranary);
     }
     if (fungus) {
-      const fy = Math.round(terrain.findFloorY(fungus.x, fungus.y) - 1.5);
-      this.computeBfsField([[Math.round(fungus.x), fy]], this.distToFungus, terrain);
+      const fy = terrain.findFloorY(fungus.x, fungus.y, fungus.z) - 1.0;
+      this.computeBfs3D([toSeed(fungus.x, fy, fungus.z)], this.distToFungus);
     }
     if (compost) {
-      const cy = Math.round(terrain.findFloorY(compost.x, compost.y) - 1.5);
-      this.computeBfsField([[Math.round(compost.x), cy]], this.distToCompost, terrain);
+      const cy = terrain.findFloorY(compost.x, compost.y, compost.z) - 1.0;
+      this.computeBfs3D([toSeed(compost.x, cy, compost.z)], this.distToCompost);
     }
   }
 
-  private computeBfsField(
-    seeds: Array<[number, number]>,
-    out: Int16Array,
-    terrain: TerrainGrid
-  ): void {
-    out.fill(-1);
+  private computeBfs3D(seeds: Array<[number, number, number]>, distArr: Int16Array): void {
+    distArr.fill(-1);
+    const queue = this.bfsQueue;
+    const passable = this.passable;
+    const slice = this.sliceSize;
     let head = 0;
     let tail = 0;
 
-    for (const [sx, sy] of seeds) {
-      const cx = clamp(sx, 3, GRID_W - 4);
-      const cy = clamp(sy, 4, GRID_H - 4);
-      const idx = cy * GRID_W + cx;
-      if (out[idx] === -1) {
-        out[idx] = 0;
-        this.bfsQueue[tail++] = idx;
+    for (const [sx, sy, sz] of seeds) {
+      const i = (sz * FIELD_H + sy) * FIELD_W + sx;
+      if (distArr[i] === -1) {
+        distArr[i] = 0;
+        queue[tail++] = i;
       }
     }
 
-    const dirs = [-1, 1, -GRID_W, GRID_W];
     while (head < tail) {
-      const curr = this.bfsQueue[head++];
-      const currDist = out[curr];
-      const cx = curr % GRID_W;
-      const cy = (curr - cx) / GRID_W;
+      const curr = queue[head++];
+      const nextDist = distArr[curr] + 1;
+      const fz = Math.floor(curr / slice);
+      const rem = curr - fz * slice;
+      const fy = Math.floor(rem / FIELD_W);
+      const fx = rem - fy * FIELD_W;
 
-      for (let d = 0; d < 4; d++) {
-        const next = curr + dirs[d];
-        if (next < 0 || next >= GRID_W * GRID_H) continue;
-        if (out[next] !== -1) continue;
-        const nx = next % GRID_W;
-        const ny = (next - nx) / GRID_W;
-        if (Math.abs(nx - cx) + Math.abs(ny - cy) !== 1) continue;
-        if (nx < 3 || nx >= GRID_W - 3 || ny < 4 || ny >= GRID_H - 3) continue;
-
-        if (terrain.soil[next] >= 0.5) continue;
-        if (ny < Math.floor(terrain.surfaceY[nx]) - 1) continue;
-
-        out[next] = currDist + 1;
-        this.bfsQueue[tail++] = next;
+      // 6-connected 3D neighbors
+      if (fx > 1) {
+        const n = curr - 1;
+        if (distArr[n] === -1 && passable[n] === 1) {
+          distArr[n] = nextDist;
+          queue[tail++] = n;
+        }
+      }
+      if (fx < FIELD_W - 2) {
+        const n = curr + 1;
+        if (distArr[n] === -1 && passable[n] === 1) {
+          distArr[n] = nextDist;
+          queue[tail++] = n;
+        }
+      }
+      if (fy > 1) {
+        const n = curr - FIELD_W;
+        if (distArr[n] === -1 && passable[n] === 1) {
+          distArr[n] = nextDist;
+          queue[tail++] = n;
+        }
+      }
+      if (fy < FIELD_H - 2) {
+        const n = curr + FIELD_W;
+        if (distArr[n] === -1 && passable[n] === 1) {
+          distArr[n] = nextDist;
+          queue[tail++] = n;
+        }
+      }
+      if (fz > 1) {
+        const n = curr - slice;
+        if (distArr[n] === -1 && passable[n] === 1) {
+          distArr[n] = nextDist;
+          queue[tail++] = n;
+        }
+      }
+      if (fz < FIELD_D - 2) {
+        const n = curr + slice;
+        if (distArr[n] === -1 && passable[n] === 1) {
+          distArr[n] = nextDist;
+          queue[tail++] = n;
+        }
       }
     }
   }
 
   /**
-   * Computes a smooth continuous weighted-gradient direction from the BFS distance field
-   * (instead of snapping to a single discrete integer neighbor cell).
+   * Sample smooth 3D unit flow direction pointing downhill toward the BFS goal.
+   * Writes into `out` and returns true if a valid flow gradient exists.
    */
-  public sampleFlowAngle(gx: number, gy: number, field: Int16Array): number | null {
-    const ix = clamp(Math.floor(gx), 3, GRID_W - 4);
-    const iy = clamp(Math.floor(gy), 4, GRID_H - 4);
-    const currDist = field[iy * GRID_W + ix];
-    if (currDist <= 0) return null;
+  public sampleFlowDir3D(
+    gx: number,
+    gy: number,
+    gz: number,
+    field: Int16Array,
+    out: { dx: number; dy: number; dz: number }
+  ): boolean {
+    const fx = clamp(Math.floor((gx / GRID_W) * FIELD_W), 1, FIELD_W - 2);
+    const fy = clamp(Math.floor((gy / GRID_H) * FIELD_H), 1, FIELD_H - 2);
+    const fz = clamp(Math.floor((gz / GRID_D) * FIELD_D), 1, FIELD_D - 2);
+    const cIdx = (fz * FIELD_H + fy) * FIELD_W + fx;
+    const baseDist = field[cIdx];
 
-    let sumX = 0;
-    let sumY = 0;
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    const slice = this.sliceSize;
 
-    for (let dy = -3; dy <= 3; dy++) {
-      for (let dx = -3; dx <= 3; dx++) {
-        if (dx === 0 && dy === 0) continue;
-        const nx = ix + dx;
-        const ny = iy + dy;
-        if (nx < 3 || nx >= GRID_W - 3 || ny < 4 || ny >= GRID_H - 3) continue;
-        const nd = field[ny * GRID_W + nx];
-        if (nd >= 0 && nd < currDist) {
-          const drop = currDist - nd;
-          const invD2 = 1 / (dx * dx + dy * dy);
-          const weight = drop * invD2;
-          sumX += dx * weight;
-          sumY += dy * weight;
+    for (let dz = -1; dz <= 1; dz++) {
+      const zOff = (fz + dz) * slice;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yOff = zOff + (fy + dy) * FIELD_W;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0 && dz === 0) continue;
+          const nd = field[yOff + fx + dx];
+          if (nd >= 0 && (baseDist < 0 || nd < baseDist)) {
+            const drop = baseDist < 0 ? 1 : baseDist - nd;
+            const invLen = 1 / Math.hypot(dx, dy, dz);
+            const w = drop * invLen;
+            sx += dx * w;
+            sy += dy * w;
+            sz += dz * w;
+          }
         }
       }
     }
 
-    if (sumX * sumX + sumY * sumY < 1e-6) return null;
-    return Math.atan2(sumY, sumX);
+    const mag = Math.hypot(sx, sy, sz);
+    if (mag < 1e-4) return false;
+    out.dx = sx / mag;
+    out.dy = sy / mag;
+    out.dz = sz / mag;
+    return true;
   }
 }

@@ -1,30 +1,66 @@
-import { GRID_H, GRID_W, SUBSTRATE_MAP, SURFACE_BASE_Y } from './config';
+import {
+  FIELD_D,
+  FIELD_H,
+  FIELD_W,
+  GRID_D,
+  GRID_H,
+  GRID_W,
+  SUBSTRATE_MAP,
+  SURFACE_BASE_Y,
+} from './config';
 import { clamp } from './math';
 import { TerrainGrid } from './TerrainGrid';
 import { HeatingPadMode, SubstrateId } from './types';
 
 export type PheromoneChannel = 'food' | 'home' | 'alarm' | 'brood';
 
+/**
+ * Full 3D Volumetric Field System (FIELD_W x FIELD_H x FIELD_D = 42 x 32 x 30).
+ * Simulates cavity-aware 3D 6-neighbor pheromone diffusion (food, home, alarm, brood)
+ * and 3D soil moisture percolation & evaporation.
+ */
 export class FieldSystem {
-  /** Per-cell subsurface moisture field (0..1) */
+  public readonly fw = FIELD_W;
+  public readonly fh = FIELD_H;
+  public readonly fd = FIELD_D;
+  public readonly sliceSize = FIELD_W * FIELD_H;
+  public readonly totalSize = FIELD_W * FIELD_H * FIELD_D;
+
+  /** Per-cell 3D subsurface moisture field (0..1) */
   public readonly moisture: Float32Array;
-  /** 4-channel diffusing pheromone fields */
+  /** 4-channel 3D diffusing pheromone fields */
   public readonly foodPheromone: Float32Array;
   public readonly homePheromone: Float32Array;
   public readonly alarmPheromone: Float32Array;
   public readonly broodPheromone: Float32Array;
   private readonly scratchField: Float32Array;
+  /** Downsampled 3D soil mask (0 = air/open cavity, 1 = solid soil) */
+  private readonly solidMask: Uint8Array;
 
   public moistureDirty = true;
 
   constructor() {
-    const size = GRID_W * GRID_H;
-    this.moisture = new Float32Array(size);
-    this.foodPheromone = new Float32Array(size);
-    this.homePheromone = new Float32Array(size);
-    this.alarmPheromone = new Float32Array(size);
-    this.broodPheromone = new Float32Array(size);
-    this.scratchField = new Float32Array(size);
+    this.moisture = new Float32Array(this.totalSize);
+    this.foodPheromone = new Float32Array(this.totalSize);
+    this.homePheromone = new Float32Array(this.totalSize);
+    this.alarmPheromone = new Float32Array(this.totalSize);
+    this.broodPheromone = new Float32Array(this.totalSize);
+    this.scratchField = new Float32Array(this.totalSize);
+    this.solidMask = new Uint8Array(this.totalSize);
+  }
+
+  public fIdx(fx: number, fy: number, fz: number): number {
+    return (fz * FIELD_H + fy) * FIELD_W + fx;
+  }
+
+  private toFX(gx: number): number {
+    return clamp(Math.floor((gx / GRID_W) * FIELD_W), 0, FIELD_W - 1);
+  }
+  private toFY(gy: number): number {
+    return clamp(Math.floor((gy / GRID_H) * FIELD_H), 0, FIELD_H - 1);
+  }
+  private toFZ(gz: number): number {
+    return clamp(Math.floor((gz / GRID_D) * FIELD_D), 0, FIELD_D - 1);
   }
 
   public reset(): void {
@@ -38,16 +74,26 @@ export class FieldSystem {
   public initMoisture(terrain: TerrainGrid, substrateId: SubstrateId): void {
     const sub = SUBSTRATE_MAP[substrateId];
     const baseMoistNorm = sub.baseMoisture / 100;
-    for (let y = 0; y < GRID_H; y++) {
-      for (let x = 0; x < GRID_W; x++) {
-        const idx = y * GRID_W + x;
-        const depth = y - terrain.surfaceY[x];
-        const density = terrain.soil[idx];
-        const depthNorm = clamp(depth / (GRID_H - SURFACE_BASE_Y), 0, 1);
-        this.moisture[idx] =
-          density >= 0.5
-            ? clamp(baseMoistNorm * (0.82 + depthNorm * 0.32), 0.15, 0.96)
-            : clamp(baseMoistNorm * 0.7, 0.15, 0.9);
+    const scaleX = GRID_W / FIELD_W;
+    const scaleY = GRID_H / FIELD_H;
+    const scaleZ = GRID_D / FIELD_D;
+
+    for (let fz = 0; fz < FIELD_D; fz++) {
+      const gz = Math.min(GRID_D - 1, Math.floor((fz + 0.5) * scaleZ));
+      const zOff = fz * this.sliceSize;
+      for (let fx = 0; fx < FIELD_W; fx++) {
+        const gx = Math.min(GRID_W - 1, Math.floor((fx + 0.5) * scaleX));
+        const sy = terrain.getSurfaceY(gx, gz);
+        for (let fy = 0; fy < FIELD_H; fy++) {
+          const gy = Math.min(GRID_H - 1, Math.floor((fy + 0.5) * scaleY));
+          const depth = gy - sy;
+          const density = terrain.soil[terrain.idx(gx, gy, gz)];
+          const depthNorm = clamp(depth / (GRID_H - SURFACE_BASE_Y), 0, 1);
+          this.moisture[zOff + fy * FIELD_W + fx] =
+            density >= 0.5
+              ? clamp(baseMoistNorm * (0.82 + depthNorm * 0.32), 0.15, 0.96)
+              : clamp(baseMoistNorm * 0.7, 0.15, 0.9);
+        }
       }
     }
     this.moistureDirty = true;
@@ -63,24 +109,32 @@ export class FieldSystem {
   public seedPheromoneLine(
     x0: number,
     y0: number,
+    z0: number,
     x1: number,
     y1: number,
+    z1: number,
     type: PheromoneChannel,
     strength: number
   ): void {
-    const steps = 48;
+    const steps = 32;
     const arr = this.getChannelArray(type);
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
-      const gx = Math.round(x0 + (x1 - x0) * t);
-      const gy = Math.round(y0 + (y1 - y0) * t);
-      for (let dy = -2; dy <= 2; dy++) {
-        for (let dx = -2; dx <= 2; dx++) {
-          const nx = gx + dx;
-          const ny = gy + dy;
-          if (nx >= 0 && nx < GRID_W && ny >= 0 && ny < GRID_H) {
-            const w = Math.max(0, 1 - Math.hypot(dx, dy) / 2.6);
-            arr[ny * GRID_W + nx] = Math.max(arr[ny * GRID_W + nx], strength * w);
+      const fx = this.toFX(x0 + (x1 - x0) * t);
+      const fy = this.toFY(y0 + (y1 - y0) * t);
+      const fz = this.toFZ(z0 + (z1 - z0) * t);
+      for (let dz = -1; dz <= 1; dz++) {
+        const nz = fz + dz;
+        if (nz < 0 || nz >= FIELD_D) continue;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = fy + dy;
+          if (ny < 0 || ny >= FIELD_H) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = fx + dx;
+            if (nx < 0 || nx >= FIELD_W) continue;
+            const w = Math.max(0, 1 - Math.hypot(dx, dy, dz) / 2.0);
+            const idx = this.fIdx(nx, ny, nz);
+            arr[idx] = Math.max(arr[idx], strength * w);
           }
         }
       }
@@ -90,100 +144,90 @@ export class FieldSystem {
   public emitRadialPheromone(
     gx: number,
     gy: number,
+    gz: number,
     type: PheromoneChannel,
     radius: number,
     strength: number
   ): void {
     const arr = this.getChannelArray(type);
-    const ix = clamp(Math.floor(gx), 2, GRID_W - 3);
-    const iy = clamp(Math.floor(gy), 2, GRID_H - 3);
-    const rInt = Math.ceil(radius);
-    for (let dy = -rInt; dy <= rInt; dy++) {
-      for (let dx = -rInt; dx <= rInt; dx++) {
-        const nx = ix + dx;
-        const ny = iy + dy;
-        if (nx >= 0 && nx < GRID_W && ny >= 0 && ny < GRID_H) {
-          const w = Math.max(0, 1 - Math.hypot(dx, dy) / (radius + 0.5));
-          arr[ny * GRID_W + nx] = Math.min(1, arr[ny * GRID_W + nx] + w * strength);
+    const fx = this.toFX(gx);
+    const fy = this.toFY(gy);
+    const fz = this.toFZ(gz);
+    const fRad = Math.max(1, Math.ceil((radius / GRID_W) * FIELD_W));
+    for (let dz = -fRad; dz <= fRad; dz++) {
+      const nz = fz + dz;
+      if (nz < 0 || nz >= FIELD_D) continue;
+      for (let dy = -fRad; dy <= fRad; dy++) {
+        const ny = fy + dy;
+        if (ny < 0 || ny >= FIELD_H) continue;
+        for (let dx = -fRad; dx <= fRad; dx++) {
+          const nx = fx + dx;
+          if (nx < 0 || nx >= FIELD_W) continue;
+          const w = Math.max(0, 1 - Math.hypot(dx, dy, dz) / (fRad + 0.5));
+          const idx = this.fIdx(nx, ny, nz);
+          arr[idx] = Math.min(1, arr[idx] + w * strength);
         }
       }
     }
   }
 
-  public depositPheromone(gx: number, gy: number, type: PheromoneChannel, amount: number): void {
-    const ix = clamp(Math.floor(gx), 0, GRID_W - 1);
-    const iy = clamp(Math.floor(gy), 0, GRID_H - 1);
+  public depositPheromone(
+    gx: number,
+    gy: number,
+    gz: number,
+    type: PheromoneChannel,
+    amount: number
+  ): void {
+    const idx = this.fIdx(this.toFX(gx), this.toFY(gy), this.toFZ(gz));
     const arr = this.getChannelArray(type);
-    const idx = iy * GRID_W + ix;
     arr[idx] = Math.min(1, arr[idx] + amount);
   }
 
-  public samplePheromone(gx: number, gy: number, type: PheromoneChannel): number {
-    const ix = clamp(Math.floor(gx), 0, GRID_W - 1);
-    const iy = clamp(Math.floor(gy), 0, GRID_H - 1);
-    const arr = this.getChannelArray(type);
-    return arr[iy * GRID_W + ix];
+  public samplePheromone(gx: number, gy: number, gz: number, type: PheromoneChannel): number {
+    const idx = this.fIdx(this.toFX(gx), this.toFY(gy), this.toFZ(gz));
+    return this.getChannelArray(type)[idx];
   }
 
-  public sampleMoisture(gx: number, gy: number): number {
-    const ix = clamp(Math.floor(gx), 0, GRID_W - 1);
-    const iy = clamp(Math.floor(gy), 0, GRID_H - 1);
-    return this.moisture[iy * GRID_W + ix];
+  public sampleMoisture(gx: number, gy: number, gz = GRID_D * 0.5): number {
+    const idx = this.fIdx(this.toFX(gx), this.toFY(gy), this.toFZ(gz));
+    return this.moisture[idx];
   }
 
   /**
-   * Zero-allocation bilateral antenna chemotaxis steering offset (in radians).
-   * Returns a signed angle adjustment toward the stronger pheromone side, or 0 if below threshold.
+   * Zero-allocation 3D central-difference uphill gradient for diffusing pheromones.
+   * Writes unit vector into `out` and returns true if peak exceeds minStrength.
    */
-  public samplePheromoneSteer(
+  public sampleGradient3D(
     gx: number,
     gy: number,
-    heading: number,
+    gz: number,
     type: PheromoneChannel,
-    probeDist = 2.6,
-    threshold = 0.04
-  ): number {
-    const pL = this.samplePheromone(
-      gx + Math.cos(heading - 0.55) * probeDist,
-      gy + Math.sin(heading - 0.55) * probeDist,
-      type
-    );
-    const pR = this.samplePheromone(
-      gx + Math.cos(heading + 0.55) * probeDist,
-      gy + Math.sin(heading + 0.55) * probeDist,
-      type
-    );
-    if (pL + pR <= threshold) return 0;
-    return clamp((pR - pL) * 1.35, -0.52, 0.52);
+    out: { dx: number; dy: number; dz: number },
+    radius = 2.6,
+    minStrength = 0.035
+  ): boolean {
+    const pXP = this.samplePheromone(gx + radius, gy, gz, type);
+    const pXM = this.samplePheromone(gx - radius, gy, gz, type);
+    const pYP = this.samplePheromone(gx, gy + radius, gz, type);
+    const pYM = this.samplePheromone(gx, gy - radius, gz, type);
+    const pZP = this.samplePheromone(gx, gy, gz + radius, type);
+    const pZM = this.samplePheromone(gx, gy, gz - radius, type);
+    const pC = this.samplePheromone(gx, gy, gz, type);
+    const peak = Math.max(pXP, pXM, pYP, pYM, pZP, pZM, pC);
+    if (peak < minStrength) return false;
+    const dx = pXP - pXM;
+    const dy = pYP - pYM;
+    const dz = pZP - pZM;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-4) return false;
+    out.dx = dx / len;
+    out.dy = dy / len;
+    out.dz = dz / len;
+    return true;
   }
 
   /**
-   * Zero-allocation 2D central-difference uphill gradient angle for diffusing plumes (e.g. alarm, brood).
-   * Returns angle in radians if signal exceeds minStrength, otherwise null.
-   */
-  public sampleGradientAngle(
-    gx: number,
-    gy: number,
-    type: PheromoneChannel,
-    radius = 3.0,
-    minStrength = 0.04
-  ): number | null {
-    const pE = this.samplePheromone(gx + radius, gy, type);
-    const pW = this.samplePheromone(gx - radius, gy, type);
-    const pS = this.samplePheromone(gx, gy + radius, type);
-    const pN = this.samplePheromone(gx, gy - radius, type);
-    const peak = Math.max(pE, pW, pS, pN, this.samplePheromone(gx, gy, type));
-    if (peak < minStrength) return null;
-    const dx = pE - pW;
-    const dy = pS - pN;
-    if (dx * dx + dy * dy < 1e-5) return null;
-    return Math.atan2(dy, dx);
-  }
-
-  /**
-   * Depth-stratified microclimate temperature (°C): upper chambers warm more during daytime
-   * and cool faster at night, while deep chambers remain thermally buffered.
-   * When an optional Lab Heating Pad is active (left/right), adds a smooth lateral thermal gradient.
+   * Depth-stratified microclimate temperature (°C) with optional lateral Lab Heating Pad.
    */
   public getLocalTemperatureC(
     gy: number,
@@ -205,129 +249,135 @@ export class FieldSystem {
     return temp;
   }
 
-  public applyMist(terrain: TerrainGrid, centerX: number, spread: number): void {
-    const minX = Math.max(2, Math.floor(centerX - spread));
-    const maxX = Math.min(GRID_W - 3, Math.ceil(centerX + spread));
-    for (let x = minX; x <= maxX; x++) {
-      const sy = Math.floor(terrain.surfaceY[x]);
-      const falloff = 1 - Math.abs(x - centerX) / (spread + 1);
-      for (let y = sy; y < Math.min(GRID_H - 2, sy + 24); y++) {
-        const depthFade = 1 - (y - sy) / 24;
-        const idx = y * GRID_W + x;
-        this.moisture[idx] = clamp(this.moisture[idx] + 0.18 * falloff * depthFade, 0.1, 0.98);
+  /** Apply a 3D volumetric mist spray centered at (centerX, centerZ) on the topsoil */
+  public applyMist(terrain: TerrainGrid, centerX: number, centerZ: number, spread: number): void {
+    const fcx = this.toFX(centerX);
+    const fcz = this.toFZ(centerZ);
+    const fSpread = Math.max(2, Math.ceil((spread / GRID_W) * FIELD_W));
+    const scaleX = GRID_W / FIELD_W;
+    const scaleZ = GRID_D / FIELD_D;
+
+    for (let fz = Math.max(0, fcz - fSpread); fz <= Math.min(FIELD_D - 1, fcz + fSpread); fz++) {
+      for (let fx = Math.max(0, fcx - fSpread); fx <= Math.min(FIELD_W - 1, fcx + fSpread); fx++) {
+        const d = Math.hypot(fx - fcx, fz - fcz);
+        if (d > fSpread) continue;
+        const falloff = 1 - d / (fSpread + 1);
+        const sy = terrain.getSurfaceY((fx + 0.5) * scaleX, (fz + 0.5) * scaleZ);
+        const fSy = this.toFY(sy);
+        const maxFy = Math.min(FIELD_H - 1, fSy + 12);
+        for (let fy = fSy; fy <= maxFy; fy++) {
+          const depthFade = 1 - (fy - fSy) / 13;
+          const idx = this.fIdx(fx, fy, fz);
+          this.moisture[idx] = clamp(this.moisture[idx] + 0.2 * falloff * depthFade, 0.1, 0.98);
+        }
       }
     }
     this.moistureDirty = true;
   }
 
   /**
-   * Cavity-aware 2D pheromone diffusion + decay (confined to air & wall-adjacent cells, soil < 0.55)
-   * and soil-only moisture percolation (soil >= 0.5) with lateral/diagonal routing around air cavities
-   * and accelerated evaporation along exposed tunnel and surface walls.
+   * Cavity-aware 3D pheromone diffusion + decay and 3D soil moisture percolation.
    */
   public stepPheromonesAndMoisture(terrain: TerrainGrid, substrateId: SubstrateId): void {
+    // 1. Update downsampled 3D solid soil mask (0 = open cavity, 1 = solid soil)
     const soil = terrain.soil;
-    this.diffuseAndDecay(this.foodPheromone, soil, 0.08, 0.985);
-    this.diffuseAndDecay(this.homePheromone, soil, 0.05, 0.99);
-    this.diffuseAndDecay(this.alarmPheromone, soil, 0.16, 0.94);
-    this.diffuseAndDecay(this.broodPheromone, soil, 0.06, 0.988);
+    for (let fz = 0; fz < FIELD_D; fz++) {
+      const gz = Math.min(GRID_D - 1, fz * 2 + 1);
+      const gzOff = gz * terrain.sliceSize;
+      const fzOff = fz * this.sliceSize;
+      for (let fy = 0; fy < FIELD_H; fy++) {
+        const gy = Math.min(GRID_H - 1, fy * 2 + 1);
+        const gyOff = gzOff + gy * GRID_W;
+        const fyOff = fzOff + fy * FIELD_W;
+        for (let fx = 0; fx < FIELD_W; fx++) {
+          const gx = Math.min(GRID_W - 1, fx * 2 + 1);
+          this.solidMask[fyOff + fx] = soil[gyOff + gx] >= 0.55 ? 1 : 0;
+        }
+      }
+    }
 
+    // 2. 3D 6-neighbor cavity-aware pheromone diffusion
+    this.diffuseAndDecay3D(this.foodPheromone, 0.09, 0.984);
+    this.diffuseAndDecay3D(this.homePheromone, 0.06, 0.989);
+    this.diffuseAndDecay3D(this.alarmPheromone, 0.18, 0.935);
+    this.diffuseAndDecay3D(this.broodPheromone, 0.07, 0.986);
+
+    // 3. 3D Soil-only downward percolation + lateral routing around air cavities + evaporation
     const sub = SUBSTRATE_MAP[substrateId];
     const evapBase = sub.evaporationRate;
-    const minY = Math.max(2, SURFACE_BASE_Y - 6);
+    const minFy = Math.max(1, Math.floor((SURFACE_BASE_Y - 3) / 2));
+    const slice = this.sliceSize;
     let moistChanged = false;
 
-    // 1. Soil-only downward percolation; route diagonally/laterally around air cavities
-    for (let y = GRID_H - 3; y >= minY; y--) {
-      const row = y * GRID_W;
-      const aboveRow = (y - 1) * GRID_W;
-      for (let x = 2; x < GRID_W - 2; x++) {
-        const aboveIdx = aboveRow + x;
-        if (soil[aboveIdx] < 0.5) continue;
+    for (let fz = 1; fz < FIELD_D - 1; fz++) {
+      const fzOff = fz * slice;
+      for (let fy = FIELD_H - 2; fy >= minFy; fy--) {
+        const row = fzOff + fy * FIELD_W;
+        const aboveRow = fzOff + (fy - 1) * FIELD_W;
+        for (let fx = 1; fx < FIELD_W - 1; fx++) {
+          const aboveIdx = aboveRow + fx;
+          if (this.solidMask[aboveIdx] === 0) continue;
 
-        let above = this.moisture[aboveIdx];
-        const belowIdx = row + x;
+          let above = this.moisture[aboveIdx];
+          const belowIdx = row + fx;
 
-        if (soil[belowIdx] >= 0.5) {
-          // Direct downward percolation through contiguous solid soil
-          const curr = this.moisture[belowIdx];
-          if (above > curr + 0.015) {
-            const transfer = (above - curr) * 0.06;
-            this.moisture[belowIdx] = clamp(curr + transfer, 0.1, 0.98);
-            above = clamp(above - transfer * 0.7, 0.1, 0.98);
-            this.moisture[aboveIdx] = above;
-            moistChanged = true;
-          }
-        } else {
-          // Blocked by air cavity directly below: route diagonally or laterally into flanking solid soil
-          const dlIdx = row + x - 1;
-          const drIdx = row + x + 1;
-          let routed = false;
-
-          if (soil[dlIdx] >= 0.5 && above > this.moisture[dlIdx] + 0.015) {
-            const transfer = (above - this.moisture[dlIdx]) * 0.035;
-            this.moisture[dlIdx] = clamp(this.moisture[dlIdx] + transfer, 0.1, 0.98);
-            above = clamp(above - transfer * 0.7, 0.1, 0.98);
-            this.moisture[aboveIdx] = above;
-            moistChanged = true;
-            routed = true;
-          }
-          if (soil[drIdx] >= 0.5 && above > this.moisture[drIdx] + 0.015) {
-            const transfer = (above - this.moisture[drIdx]) * 0.035;
-            this.moisture[drIdx] = clamp(this.moisture[drIdx] + transfer, 0.1, 0.98);
-            above = clamp(above - transfer * 0.7, 0.1, 0.98);
-            this.moisture[aboveIdx] = above;
-            moistChanged = true;
-            routed = true;
-          }
-
-          if (!routed) {
-            const llIdx = aboveRow + x - 1;
-            const lrIdx = aboveRow + x + 1;
-            if (soil[llIdx] >= 0.5 && above > this.moisture[llIdx] + 0.015) {
-              const transfer = (above - this.moisture[llIdx]) * 0.025;
-              this.moisture[llIdx] = clamp(this.moisture[llIdx] + transfer, 0.1, 0.98);
+          if (this.solidMask[belowIdx] === 1) {
+            const curr = this.moisture[belowIdx];
+            if (above > curr + 0.015) {
+              const transfer = (above - curr) * 0.06;
+              this.moisture[belowIdx] = clamp(curr + transfer, 0.1, 0.98);
               above = clamp(above - transfer * 0.7, 0.1, 0.98);
               this.moisture[aboveIdx] = above;
               moistChanged = true;
             }
-            if (soil[lrIdx] >= 0.5 && above > this.moisture[lrIdx] + 0.015) {
-              const transfer = (above - this.moisture[lrIdx]) * 0.025;
-              this.moisture[lrIdx] = clamp(this.moisture[lrIdx] + transfer, 0.1, 0.98);
-              above = clamp(above - transfer * 0.7, 0.1, 0.98);
-              this.moisture[aboveIdx] = above;
-              moistChanged = true;
+          } else {
+            // Route diagonally around 3D air cavity in X and Z!
+            const diagOffsets = [-1, 1, -slice, slice];
+            for (let k = 0; k < 4; k++) {
+              const dIdx = belowIdx + diagOffsets[k];
+              if (this.solidMask[dIdx] === 1 && above > this.moisture[dIdx] + 0.015) {
+                const transfer = (above - this.moisture[dIdx]) * 0.025;
+                this.moisture[dIdx] = clamp(this.moisture[dIdx] + transfer, 0.1, 0.98);
+                above = clamp(above - transfer * 0.7, 0.1, 0.98);
+                this.moisture[aboveIdx] = above;
+                moistChanged = true;
+              }
             }
           }
         }
       }
     }
 
-    // 2. Faster evaporation along exposed surface topsoil and subterranean tunnel/chamber walls
-    for (let y = minY; y < GRID_H - 2; y++) {
-      const row = y * GRID_W;
-      for (let x = 2; x < GRID_W - 2; x++) {
-        const idx = row + x;
-        const curr = this.moisture[idx];
-        if (soil[idx] >= 0.5) {
-          const exposedAbove = soil[idx - GRID_W] < 0.5;
-          const exposedSideOrBelow =
-            soil[idx - 1] < 0.5 || soil[idx + 1] < 0.5 || soil[idx + GRID_W] < 0.5;
-          if (exposedAbove || exposedSideOrBelow) {
-            const isSurfaceTop = exposedAbove && y <= terrain.surfaceY[x] + 2.0;
-            const loss = evapBase * (isSurfaceTop ? 0.14 : 0.08);
-            const next = Math.max(0.1, curr - loss);
+    // 4. Evaporation along exposed 3D surface and tunnel walls
+    for (let fz = 1; fz < FIELD_D - 1; fz++) {
+      const fzOff = fz * slice;
+      for (let fy = minFy; fy < FIELD_H - 1; fy++) {
+        const row = fzOff + fy * FIELD_W;
+        for (let fx = 1; fx < FIELD_W - 1; fx++) {
+          const i = row + fx;
+          const curr = this.moisture[i];
+          if (this.solidMask[i] === 1) {
+            const exposedAbove = this.solidMask[i - FIELD_W] === 0;
+            const exposedSide =
+              this.solidMask[i - 1] === 0 ||
+              this.solidMask[i + 1] === 0 ||
+              this.solidMask[i - slice] === 0 ||
+              this.solidMask[i + slice] === 0 ||
+              this.solidMask[i + FIELD_W] === 0;
+            if (exposedAbove || exposedSide) {
+              const loss = evapBase * (exposedAbove && fy <= minFy + 3 ? 0.14 : 0.075);
+              const next = Math.max(0.1, curr - loss);
+              if (next !== curr) {
+                this.moisture[i] = next;
+                moistChanged = true;
+              }
+            }
+          } else if (curr > 0.1) {
+            const next = Math.max(0.1, curr - evapBase * 0.12);
             if (next !== curr) {
-              this.moisture[idx] = next;
+              this.moisture[i] = next;
               moistChanged = true;
             }
-          }
-        } else if (curr > 0.1) {
-          // Open air cavities dry faster than sealed soil
-          const next = Math.max(0.1, curr - evapBase * 0.12);
-          if (next !== curr) {
-            this.moisture[idx] = next;
-            moistChanged = true;
           }
         }
       }
@@ -338,58 +388,59 @@ export class FieldSystem {
     }
   }
 
-  /**
-   * Cavity-aware 2D diffusion with Neumann zero-flux boundaries against solid soil/rock walls.
-   * Only open cavities and wall-adjacent cells (soil < 0.55) exchange scent; solid soil cells
-   * never receive or transmit diffused pheromone and decay any residual value.
-   */
-  private diffuseAndDecay(
-    field: Float32Array,
-    soil: Float32Array,
-    diffuseRate: number,
-    decay: number
-  ): void {
+  private diffuseAndDecay3D(field: Float32Array, diffuseRate: number, decay: number): void {
     const scratch = this.scratchField;
     scratch.fill(0);
-    const neighborW = diffuseRate * 0.25;
-    const wallThreshold = 0.55;
+    const mask = this.solidMask;
+    const slice = this.sliceSize;
+    const neighborW = diffuseRate / 6;
 
-    for (let y = 1; y < GRID_H - 1; y++) {
-      const row = y * GRID_W;
-      for (let x = 1; x < GRID_W - 1; x++) {
-        const i = row + x;
-        const v = field[i];
-        if (soil[i] >= wallThreshold) {
-          if (v > 0) {
-            const next = v * decay * 0.85;
-            scratch[i] = next < 0.005 ? 0 : next;
+    for (let fz = 1; fz < FIELD_D - 1; fz++) {
+      const fzOff = fz * slice;
+      for (let fy = 1; fy < FIELD_H - 1; fy++) {
+        const row = fzOff + fy * FIELD_W;
+        for (let fx = 1; fx < FIELD_W - 1; fx++) {
+          const i = row + fx;
+          const v = field[i];
+          if (mask[i] === 1) {
+            if (v > 0) {
+              const next = v * decay * 0.85;
+              scratch[i] = next < 0.005 ? 0 : next;
+            }
+            continue;
           }
-          continue;
-        }
 
-        let openSum = 0;
-        let openCount = 0;
+          let openSum = 0;
+          let openCount = 0;
+          if (mask[i - 1] === 0) {
+            openSum += field[i - 1];
+            openCount++;
+          }
+          if (mask[i + 1] === 0) {
+            openSum += field[i + 1];
+            openCount++;
+          }
+          if (mask[i - FIELD_W] === 0) {
+            openSum += field[i - FIELD_W];
+            openCount++;
+          }
+          if (mask[i + FIELD_W] === 0) {
+            openSum += field[i + FIELD_W];
+            openCount++;
+          }
+          if (mask[i - slice] === 0) {
+            openSum += field[i - slice];
+            openCount++;
+          }
+          if (mask[i + slice] === 0) {
+            openSum += field[i + slice];
+            openCount++;
+          }
 
-        if (soil[i - 1] < wallThreshold) {
-          openSum += field[i - 1];
-          openCount++;
+          const diffused = v + (openSum - openCount * v) * neighborW;
+          const next = diffused * decay;
+          scratch[i] = next < 0.005 ? 0 : next;
         }
-        if (soil[i + 1] < wallThreshold) {
-          openSum += field[i + 1];
-          openCount++;
-        }
-        if (soil[i - GRID_W] < wallThreshold) {
-          openSum += field[i - GRID_W];
-          openCount++;
-        }
-        if (soil[i + GRID_W] < wallThreshold) {
-          openSum += field[i + GRID_W];
-          openCount++;
-        }
-
-        const diffused = v + (openSum - openCount * v) * neighborW;
-        const next = diffused * decay;
-        scratch[i] = next < 0.005 ? 0 : next;
       }
     }
     field.set(scratch);

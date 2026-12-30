@@ -82,11 +82,13 @@ describe('P3 #24: Colony persistence, RLE encoding & shareable seed codes', () =
     expect(dst.chambers.length).toBe(src.chambers.length);
     expect(dst.foodDrops.length).toBe(src.foodDrops.length);
 
-    // Quantized soil & moisture within 1/255 tolerance
+    // Quantized 3D soil & 3D moisture within 1/255 tolerance
     let maxSoilDiff = 0;
     let maxMoistDiff = 0;
     for (let i = 0; i < src.soil.length; i++) {
       maxSoilDiff = Math.max(maxSoilDiff, Math.abs(src.soil[i] - dst.soil[i]));
+    }
+    for (let i = 0; i < src.moisture.length; i++) {
       maxMoistDiff = Math.max(maxMoistDiff, Math.abs(src.moisture[i] - dst.moisture[i]));
     }
     expect(maxSoilDiff).toBeLessThanOrEqual(1 / 255 + 1e-6);
@@ -152,43 +154,45 @@ describe('P3 #24: Colony persistence, RLE encoding & shareable seed codes', () =
 });
 
 describe('P3 #25: Fill/Pack Soil, Heating Pad thermal gradient, specimen cycling & milestones', () => {
-  it('packs soil back into carved cavities and keeps ants safely in open air', () => {
+  it('packs soil back into carved 3D cavities and keeps ants safely in open air', () => {
     const engine = new AntColonyEngine(TEST_CONFIG, false, 2026);
-    const cx = 110;
-    const cy = 62;
-    engine.carveAt(cx, cy, 5.5, false);
-    expect(engine.isAir(cx, cy)).toBe(true);
+    const cx = 56;
+    const cy = 34;
+    const cz = 30;
+    engine.carveAt(cx, cy, 4.0, false, cz);
+    expect(engine.isAir(cx, cy, cz)).toBe(true);
 
-    // Place a worker inside the carved pocket to verify anti-burial nudge
+    // Place a worker inside the carved 3D pocket to verify anti-burial nudge
     const worker = engine.ants.find((a) => a.caste === 'minor')!;
     worker.x = cx;
     worker.y = cy;
+    worker.z = cz;
 
     const prevVersion = engine.terrainVersion;
-    const added = engine.packSoilAt(cx, cy, 5.0);
+    const added = engine.packSoilAt(cx, cy, 3.8, cz);
     expect(added).toBeGreaterThan(15);
     expect(engine.terrainVersion).toBeGreaterThan(prevVersion);
-    expect(engine.isSoil(cx, cy)).toBe(true);
-    expect(engine.isAir(worker.x, worker.y)).toBe(true);
+    expect(engine.isSoil(cx, cy, cz)).toBe(true);
+    expect(engine.isAir(worker.x, worker.y, worker.z)).toBe(true);
   });
 
   it('creates a lateral temperature gradient when Lab Heating Pad is set to left or right', () => {
     const engine = new AntColonyEngine(TEST_CONFIG, false, 303);
-    const y = 72;
+    const y = 36;
 
     engine.setHeatingPad('off');
-    const offLeft = engine.getLocalTemperatureC(14, y);
-    const offRight = engine.getLocalTemperatureC(166, y);
+    const offLeft = engine.getLocalTemperatureC(8, y);
+    const offRight = engine.getLocalTemperatureC(76, y);
     expect(Math.abs(offLeft - offRight)).toBeLessThan(0.35);
 
     engine.setHeatingPad('left');
-    const leftWarm = engine.getLocalTemperatureC(14, y);
-    const leftCool = engine.getLocalTemperatureC(166, y);
+    const leftWarm = engine.getLocalTemperatureC(8, y);
+    const leftCool = engine.getLocalTemperatureC(76, y);
     expect(leftWarm - leftCool).toBeGreaterThan(2.5);
 
     engine.setHeatingPad('right');
-    const rightCool = engine.getLocalTemperatureC(14, y);
-    const rightWarm = engine.getLocalTemperatureC(166, y);
+    const rightCool = engine.getLocalTemperatureC(8, y);
+    const rightWarm = engine.getLocalTemperatureC(76, y);
     expect(rightWarm - rightCool).toBeGreaterThan(2.5);
   });
 

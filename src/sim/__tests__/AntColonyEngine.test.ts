@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getCircadianForageMultiplier, selectThermoregulationChamber } from '../AntBehavior';
 import { AntColonyEngine } from '../AntColonyEngine';
 import { computeQ10ThermalFactor } from '../BroodSystem';
-import { GRID_H, GRID_W } from '../config';
+import { GRID_D, GRID_H, GRID_W } from '../config';
 import { createMulberry32 } from '../prng';
 import { ColonyConfig, SpeciesId, SubstrateId } from '../types';
 
@@ -11,12 +11,6 @@ const BASE_CONFIG: ColonyConfig = {
   speciesId: 'lasius_niger',
   substrateId: 'sandy_loam',
 };
-
-function shortestAngleDiff(a: number, b: number): number {
-  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
-  if (diff < -Math.PI) diff += Math.PI * 2;
-  return Math.abs(diff);
-}
 
 describe('Mulberry32 PRNG', () => {
   it('produces identical sequences in [0, 1) for the same seed and diverges for different seeds', () => {
@@ -145,11 +139,11 @@ describe('AntColonyEngine simulation invariants', () => {
         expect(ant.x).toBeLessThan(GRID_W);
         expect(ant.y).toBeGreaterThanOrEqual(0);
         expect(ant.y).toBeLessThan(GRID_H);
-        expect(ant.z).toBeGreaterThanOrEqual(-0.65);
-        expect(ant.z).toBeLessThanOrEqual(0.45);
+        expect(ant.z).toBeGreaterThanOrEqual(0);
+        expect(ant.z).toBeLessThan(GRID_D);
 
-        // No ant may float in the sky above the terrain surface contour
-        const surfY = engine.getSurfaceY(ant.x);
+        // No ant may float in the sky above the 3D terrain surface contour
+        const surfY = engine.getSurfaceY(ant.x, ant.z);
         const minAllowedY = surfY - 1.65;
         expect(ant.y).toBeGreaterThanOrEqual(minAllowedY);
       }
@@ -158,23 +152,27 @@ describe('AntColonyEngine simulation invariants', () => {
 
   it('enforces smooth biological turn-rate with zero instantaneous heading reversals', () => {
     const engine = new AntColonyEngine(BASE_CONFIG, true, 5150);
-    const prevAngles = new Map<number, number>();
+    const prevDirs = new Map<number, [number, number, number]>();
     for (const ant of engine.ants) {
-      prevAngles.set(ant.id, ant.angle);
+      prevDirs.set(ant.id, [ant.dirX, ant.dirY, ant.dirZ]);
     }
 
     let maxDelta = 0;
     for (let frame = 0; frame < 300; frame++) {
       engine.step(1 / 60, 1);
       for (const ant of engine.ants) {
-        const prev = prevAngles.get(ant.id);
+        const prev = prevDirs.get(ant.id);
         if (prev !== undefined) {
-          const delta = shortestAngleDiff(prev, ant.angle);
+          const dot = Math.max(
+            -1,
+            Math.min(1, prev[0] * ant.dirX + prev[1] * ant.dirY + prev[2] * ant.dirZ)
+          );
+          const delta = Math.acos(dot);
           if (delta > maxDelta) maxDelta = delta;
-          // At 60 Hz, bounded turn rate (~4.8-6.5 rad/s) should never jump by >= 0.45 rad/frame
+          // At 60 Hz, bounded 3D turn rate should never jump by >= 0.45 rad/frame
           expect(delta).toBeLessThan(0.45);
         }
-        prevAngles.set(ant.id, ant.angle);
+        prevDirs.set(ant.id, [ant.dirX, ant.dirY, ant.dirZ]);
       }
     }
     expect(maxDelta).toBeGreaterThan(0);
@@ -249,7 +247,7 @@ describe('AntColonyEngine simulation invariants', () => {
   it('advances brood through egg -> larva -> pupa -> pale callow eclosion and settles on excavation', () => {
     const engine = new AntColonyEngine(BASE_CONFIG, false, 31415);
     const nursery = engine.chambers.find((c) => c.kind === 'nursery')!;
-    const floorY = engine.findFloorY(nursery.x, nursery.y) - 0.55;
+    const floorY = engine.findFloorY(nursery.x, nursery.y, nursery.z) - 0.55;
 
     // Isolate a single egg so we can observe its full lifecycle cleanly
     engine.brood = [
@@ -258,8 +256,8 @@ describe('AntColonyEngine simulation invariants', () => {
         stage: 'egg',
         progress: 0.96,
         x: nursery.x,
-        y: floorY - 3, // suspended above floor to verify gravity settling
-        z: 0,
+        y: floorY - 3, // suspended above 3D floor to verify gravity settling
+        z: nursery.z,
         carriedByAntId: null,
       },
     ];
@@ -340,8 +338,10 @@ describe('P2 #13: Worker lifespan, energy metabolism & Compost Sump necrophoresi
     undertaker.task = 'carrying_waste';
     undertaker.x = corpse.x;
     undertaker.y = corpse.y;
+    undertaker.z = corpse.z;
     undertaker.targetX = corpse.x;
     undertaker.targetY = corpse.y;
+    undertaker.targetZ = corpse.z;
     undertaker.stateTimer = 30;
 
     // Step until undertaker picks up corpse
@@ -352,9 +352,10 @@ describe('P2 #13: Worker lifespan, energy metabolism & Compost Sump necrophoresi
     expect(undertaker.carrying).toBe('waste');
     expect(corpse.carriedByAntId).toBe(undertaker.id);
 
-    // Move undertaker into Compost Sump delivery radius and verify drop-off
+    // Move undertaker into Compost Sump 3D delivery radius and verify drop-off
     undertaker.x = compost.x;
-    undertaker.y = engine.findFloorY(compost.x, compost.y) - 1.0;
+    undertaker.y = engine.findFloorY(compost.x, compost.y, compost.z) - 1.0;
+    undertaker.z = compost.z;
     engine.step(0.04, 1);
 
     expect(corpse.inCompost).toBe(true);
@@ -398,7 +399,8 @@ describe('P2 #14: Closed colony metabolic loops', () => {
     worker.task = 'returning_food';
     worker.carrying = 'honeydew';
     worker.x = granary.x;
-    worker.y = engine.findFloorY(granary.x, granary.y) - 1.0;
+    worker.y = engine.findFloorY(granary.x, granary.y, granary.z) - 1.0;
+    worker.z = granary.z;
 
     const nectarBeforeDelivery = engine.nectarPct;
     engine.step(0.04, 1);
@@ -445,53 +447,32 @@ describe('P2 #15: 4-channel pheromone chemotaxis (food, home, brood, alarm)', ()
     expect(soldier).toBeDefined();
     soldier.task = 'patrolling';
 
-    // Emit alarm pheromone plume directly near the soldier (without hard-assigning via triggerAlarm)
-    engine.fields.emitRadialPheromone(soldier.x + 3, soldier.y, 'alarm', 8, 0.9);
+    // Emit 3D alarm pheromone plume directly near the soldier
+    engine.fields.emitRadialPheromone(soldier.x + 2, soldier.y, soldier.z, 'alarm', 6, 0.9);
     engine.step(0.04, 1);
 
     expect(soldier.task).toBe('alarm_response');
     expect(soldier.mandibleOpen).toBeGreaterThan(0.5);
   });
 
-  it('guides surface foragers along foodPheromone and supports brood/home chemotaxis gradients', () => {
+  it('supports 3D food, brood, and home pheromone gradient chemotaxis', () => {
     const engine = new AntColonyEngine(BASE_CONFIG, false, 1502);
-    const forager = engine.ants.find((a) => a.caste === 'minor')!;
-    const startX = 95;
-    const surfY = engine.getSurfaceY(startX) - 0.45;
+    const grad = { dx: 0, dy: 0, dz: 0 };
 
-    forager.task = 'foraging';
-    forager.carrying = 'none';
-    forager.x = startX;
-    forager.y = surfY;
-    forager.targetX = startX - 25; // Initial target is to the left
-    forager.targetY = engine.getSurfaceY(startX - 25) - 0.45;
-    forager.stateTimer = 20;
-
-    // Clear existing food pheromone and place a strong plume to the RIGHT of the forager
     engine.fields.foodPheromone.fill(0);
-    engine.fields.emitRadialPheromone(
-      startX + 5,
-      engine.getSurfaceY(startX + 5) - 0.45,
-      'food',
-      6,
-      0.95
-    );
+    engine.fields.emitRadialPheromone(48, 30, 34, 'food', 6, 0.95);
+    expect(engine.fields.sampleGradient3D(44, 30, 34, 'food', grad, 2.5, 0.03)).toBe(true);
+    expect(grad.dx).toBeGreaterThan(0.5);
 
-    for (let i = 0; i < 12; i++) {
-      engine.step(0.04, 1);
-    }
-    expect(forager.x).toBeGreaterThan(startX);
-
-    // Verify brood and home bilateral chemotaxis helpers respond to gradients
     engine.fields.broodPheromone.fill(0);
-    engine.fields.emitRadialPheromone(60, 74, 'brood', 5, 0.9);
-    const broodSteer = engine.fields.samplePheromoneSteer(56, 76, 0, 'brood');
-    expect(broodSteer).toBeLessThan(0); // Plume is to the left (-Y) when heading east (0 rad)
+    engine.fields.emitRadialPheromone(32, 34, 42, 'brood', 6, 0.9);
+    expect(engine.fields.sampleGradient3D(32, 34, 38, 'brood', grad, 2.5, 0.03)).toBe(true);
+    expect(grad.dz).toBeGreaterThan(0.5);
 
     engine.fields.homePheromone.fill(0);
-    engine.fields.emitRadialPheromone(60, 78, 'home', 5, 0.9);
-    const homeSteer = engine.fields.samplePheromoneSteer(56, 76, 0, 'home');
-    expect(homeSteer).toBeGreaterThan(0); // Plume is to the right (+Y) when heading east (0 rad)
+    engine.fields.emitRadialPheromone(32, 40, 30, 'home', 6, 0.9);
+    expect(engine.fields.sampleGradient3D(32, 36, 30, 'home', grad, 2.5, 0.03)).toBe(true);
+    expect(grad.dy).toBeGreaterThan(0.5);
   });
 });
 
