@@ -56,6 +56,7 @@ export interface TerrariumSceneState {
   onInteract?: () => void;
   onExitFollow?: () => void;
   onChamberPinsChange?: (pins: ProjectedChamberPin[]) => void;
+  onContextLossChange?: (lost: boolean) => void;
 }
 
 export class TerrariumSceneController {
@@ -166,6 +167,7 @@ export class TerrariumSceneController {
   private labelFrame = 0;
   private redBlend = 0;
   private readonly resizeObserver: ResizeObserver;
+  private contextLost = false;
   private disposed = false;
 
   constructor(container: HTMLElement, initialState: TerrariumSceneState) {
@@ -475,14 +477,17 @@ export class TerrariumSceneController {
     this.dustMotes = new THREE.Points(this.moteGeo, this.moteMat);
     this.scene.add(this.dustMotes);
 
-    // Pointer & resize listeners
+    // Pointer, WebGL context, & resize listeners
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.addEventListener('pointerleave', this.handlePointerLeave);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('pointercancel', this.handlePointerUp);
 
     this.resizeObserver = new ResizeObserver(() => {
+      if (this.contextLost || this.disposed) return;
       const w = this.container.clientWidth;
       const h = this.container.clientHeight;
       if (w > 0 && h > 0) {
@@ -550,6 +555,8 @@ export class TerrariumSceneController {
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
     this.detachCarvingMoveListener();
     window.removeEventListener('pointerup', this.handlePointerUp);
     window.removeEventListener('pointercancel', this.handlePointerUp);
@@ -814,8 +821,40 @@ export class TerrariumSceneController {
     this.windowMoveAttached = false;
   }
 
+  private readonly handleContextLost = (e: Event): void => {
+    e.preventDefault();
+    if (this.disposed) return;
+    this.contextLost = true;
+    cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
+    this.isCarving = false;
+    this.detachCarvingMoveListener();
+    this.controls.enabled = true;
+    this.reticleMesh.visible = false;
+    this.state.onContextLossChange?.(true);
+  };
+
+  private readonly handleContextRestored = (): void => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    this.lastTerrainVersion = -1;
+    this.grainsSyncedOnce = false;
+    this.soilRebuildImmediate = true;
+    this.lastTime = performance.now();
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    if (w > 0 && h > 0) {
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h);
+    }
+    this.state.onContextLossChange?.(false);
+    cancelAnimationFrame(this.rafId);
+    this.rafId = requestAnimationFrame(this.animate);
+  };
+
   private readonly handlePointerDown = (e: PointerEvent): void => {
-    if (this.state.previewMode) return;
+    if (this.state.previewMode || this.contextLost) return;
 
     if (e.pointerType === 'touch') {
       this.activePointers.add(e.pointerId);
@@ -866,7 +905,7 @@ export class TerrariumSceneController {
   };
 
   private readonly handlePointerMove = (e: PointerEvent): void => {
-    if (this.state.previewMode) return;
+    if (this.state.previewMode || this.contextLost) return;
     if (this.isCarving && e.currentTarget === this.renderer.domElement) return;
     if (!this.isCarving && e.target !== this.renderer.domElement) return;
     if (this.state.activeTool === 'inspect' && !this.isCarving) {
@@ -991,7 +1030,7 @@ export class TerrariumSceneController {
   }
 
   private readonly animate = (now: number): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     this.rafId = requestAnimationFrame(this.animate);
     const realDt = Math.max(0, Math.min((now - this.lastTime) / 1000, 0.045));
     this.lastTime = now;

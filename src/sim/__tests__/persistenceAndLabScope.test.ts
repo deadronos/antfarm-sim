@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { AntColonyEngine } from '../AntColonyEngine';
+import { AntColonyEngine, MAX_PARTICLES } from '../AntColonyEngine';
+import { GRID_D, GRID_H, GRID_W } from '../config';
 import { evaluateMilestones } from '../milestones';
 import {
   AUTOSAVE_STORAGE_KEY,
@@ -10,11 +11,13 @@ import {
   encodeBytesRleBase64,
   encodeSeedCode,
   loadColonyFromStorage,
+  MAX_SAVED_ANTS,
   PERSISTENCE_SCHEMA_VERSION,
   saveColonyToStorage,
   serializeColony,
 } from '../persistence';
-import { ColonyConfig } from '../types';
+import { MAX_FINE_GRAINS } from '../TerrainGrid';
+import { AntCaste, AntEntity, AntTask, ColonyConfig } from '../types';
 
 const TEST_CONFIG: ColonyConfig = {
   colonyName: 'Persistence Lab',
@@ -197,6 +200,165 @@ describe('P3 #24: Colony persistence, RLE encoding & shareable seed codes', () =
       seed: 0xdeadbeef,
     });
     expect(decodeSeedCode('invalid-code')).toBeNull();
+  });
+
+  it('rejects corrupt, NaN, invalid-enum, non-object, and oversized payloads without mutating engine', () => {
+    const engine = new AntColonyEngine(TEST_CONFIG, false, 42);
+    const origName = engine.colonyName;
+    const origAntIds = engine.ants.map((a) => a.id);
+    const origRngState = engine.getRngState();
+    const origTerrainVersion = engine.terrainVersion;
+
+    const base = serializeColony(engine);
+
+    // 1. NaN ant coordinates
+    const nanAnts = base.ants.map((a, i) => (i === 0 ? { ...a, x: Number.NaN } : a));
+    expect(deserializeColony(engine, { ...base, ants: nanAnts }).ok).toBe(false);
+
+    // 2. Invalid caste
+    const badCaste = base.ants.map((a, i) =>
+      i === 0 ? { ...a, caste: 'alates' as AntCaste } : a
+    );
+    expect(deserializeColony(engine, { ...base, ants: badCaste }).ok).toBe(false);
+
+    // 3. Invalid task
+    const badTask = base.ants.map((a, i) =>
+      i === 0 ? { ...a, task: 'flying' as AntTask } : a
+    );
+    expect(deserializeColony(engine, { ...base, ants: badTask }).ok).toBe(false);
+
+    // 4. Non-object element in ants / brood / chambers / activeGrains
+    expect(deserializeColony(engine, { ...base, ants: ['not-an-ant' as unknown as AntEntity] }).ok).toBe(false);
+    expect(deserializeColony(engine, { ...base, brood: [null] }).ok).toBe(false);
+    expect(deserializeColony(engine, { ...base, chambers: [42] }).ok).toBe(false);
+    expect(deserializeColony(engine, { ...base, activeGrains: ['grain'] }).ok).toBe(false);
+
+    // 5. Oversized ants array (> 300)
+    const oversizedAnts = Array.from({ length: MAX_SAVED_ANTS + 1 }, (_, i) => ({
+      ...base.ants[0],
+      id: i + 1,
+    }));
+    expect(deserializeColony(engine, { ...base, ants: oversizedAnts }).ok).toBe(false);
+
+    // 6. Oversized activeGrains (> MAX_FINE_GRAINS)
+    const oversizedGrains = Array.from({ length: MAX_FINE_GRAINS + 1 }, () => ({
+      x: 10,
+      y: 10,
+      z: 10,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      color: 0xffffff,
+      size: 0.5,
+      active: true,
+      age: 0,
+    }));
+    expect(deserializeColony(engine, { ...base, activeGrains: oversizedGrains }).ok).toBe(false);
+
+    // Engine must remain completely untouched
+    expect(engine.colonyName).toBe(origName);
+    expect(engine.ants.map((a) => a.id)).toEqual(origAntIds);
+    expect(engine.getRngState()).toBe(origRngState);
+    expect(engine.terrainVersion).toBe(origTerrainVersion);
+  });
+
+  it('clamps out-of-range finite ant fields and rejects non-finite surfaceY', () => {
+    const engine = new AntColonyEngine(TEST_CONFIG, false, 123);
+    const payload = serializeColony(engine);
+
+    const badSurface = [...payload.grid.surfaceY];
+    badSurface[5] = Number.POSITIVE_INFINITY;
+    expect(
+      deserializeColony(engine, {
+        ...payload,
+        grid: { ...payload.grid, surfaceY: badSurface },
+      }).ok
+    ).toBe(false);
+
+    // Out-of-range finite coordinates & normalized metrics should clamp cleanly
+    const clampedAnt = {
+      ...payload.ants[0],
+      x: 999,
+      y: -50,
+      z: 999,
+      crop: 2.5,
+      energy: -1.2,
+      sclerotization: 1.8,
+    };
+    const dst = new AntColonyEngine(TEST_CONFIG, false, 1);
+    expect(deserializeColony(dst, { ...payload, ants: [clampedAnt] })).toEqual({ ok: true });
+    expect(dst.ants[0].x).toBe(GRID_W);
+    expect(dst.ants[0].y).toBe(0);
+    expect(dst.ants[0].z).toBe(GRID_D);
+    expect(dst.ants[0].crop).toBe(1);
+    expect(dst.ants[0].energy).toBe(0);
+    expect(dst.ants[0].sclerotization).toBe(1);
+  });
+
+  it('re-seeds resting grains onto restored sculpted terrain while preserving PRNG state and grain cap', () => {
+    const src = new AntColonyEngine(TEST_CONFIG, false, 0xabcdef01);
+    // Raise a clear sculpted surface plateau and deepen another spot
+    for (let z = 8; z < 20; z++) {
+      for (let x = 8; x < 20; x++) {
+        src.surfaceY[z * GRID_W + x] = 9.0;
+        for (let y = 0; y < 9; y++) src.soil[src.terrain.idx(x, y, z)] = 0;
+        for (let y = 9; y < GRID_H; y++) src.soil[src.terrain.idx(x, y, z)] = 1;
+      }
+    }
+    src.carveAt(44, 34, 4.5, true, 28);
+    src.step(0.03, 1);
+
+    const payload = serializeColony(src);
+    const dst = new AntColonyEngine(TEST_CONFIG, false, 7);
+    expect(deserializeColony(dst, payload)).toEqual({ ok: true });
+
+    // PRNG state and next draw remain identical
+    expect(dst.getRngState()).toBe(src.getRngState());
+    expect(dst.nextRandom()).toBe(src.nextRandom());
+
+    // Resting grains are re-seeded on the restored heightmap & stay within MAX_FINE_GRAINS
+    const resting = dst.terrain.grains.filter((g) => !g.active);
+    expect(resting.length).toBeGreaterThan(500);
+    expect(dst.terrain.grains.length).toBeLessThanOrEqual(MAX_FINE_GRAINS);
+
+    const plateauGrains = resting.filter(
+      (g) => g.x >= 9 && g.x <= 19 && g.z >= 9 && g.z <= 19 && g.y < 10.5
+    );
+    expect(plateauGrains.length).toBeGreaterThan(0);
+    for (const g of plateauGrains) {
+      expect(Math.abs(g.y - (dst.getSurfaceY(g.x, g.z) - 0.18))).toBeLessThan(0.05);
+    }
+
+    // Active grains cap check: restoring 3000 active grains still stays <= MAX_FINE_GRAINS
+    const manyActive = Array.from({ length: 3000 }, (_, i) => ({
+      x: 20 + (i % 40),
+      y: 10,
+      z: 20 + (Math.floor(i / 40) % 25),
+      vx: 0,
+      vy: 1,
+      vz: 0,
+      color: 0xb88b5e,
+      size: 0.6,
+      active: true,
+      age: 0.1,
+    }));
+    const dstCapped = new AntColonyEngine(TEST_CONFIG, false, 2);
+    expect(deserializeColony(dstCapped, { ...payload, activeGrains: manyActive })).toEqual({
+      ok: true,
+    });
+    expect(dstCapped.terrain.grains.length).toBeLessThanOrEqual(MAX_FINE_GRAINS);
+    expect(dstCapped.terrain.grains.filter((g) => g.active).length).toBe(3000);
+  });
+
+  it('caps engine.particles at MAX_PARTICLES (240) when misting repeatedly while paused', () => {
+    const engine = new AntColonyEngine(TEST_CONFIG, false, 808);
+    expect(MAX_PARTICLES).toBe(240);
+    for (let i = 0; i < 20; i++) {
+      engine.mistAt();
+      engine.step(0, 0); // paused
+    }
+    expect(engine.particles.length).toBeLessThanOrEqual(MAX_PARTICLES);
+    expect(engine.particles.length).toBe(MAX_PARTICLES);
   });
 });
 

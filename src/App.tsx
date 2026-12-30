@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { LabErrorBoundary } from './components/LabErrorBoundary';
 import { SimulationHudView } from './components/SimulationHudView';
 import { AntColonyEngine } from './sim/AntColonyEngine';
 import {
@@ -149,52 +150,73 @@ export const App: React.FC = () => {
 
   if (screen === 'setup') {
     return (
-      <Suspense fallback={<ViewLoadingFallback />}>
-        <ColonySetupView
-          config={config}
-          activeSeed={snapshot.seed}
-          onChangeConfig={setConfig}
-          onLaunchYoung={() => handleLaunchColony(false)}
-          onLaunchMature={() => handleLaunchColony(true)}
-          onApplySeedCode={handleApplySeedCode}
-          onImportJson={(payload) => {
-            const res = handleImportJson(payload);
-            if (res.ok) setScreen('sim');
-            return res;
-          }}
-          onReturnToSim={() => setScreen('sim')}
-        />
-      </Suspense>
+      <LabErrorBoundary
+        key="setup"
+        title="Colony Setup Unavailable"
+        onResetAutosave={handleResetAutosave}
+        onRetry={refreshSnapshot}
+      >
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <ColonySetupView
+            config={config}
+            activeSeed={snapshot.seed}
+            onChangeConfig={setConfig}
+            onLaunchYoung={() => handleLaunchColony(false)}
+            onLaunchMature={() => handleLaunchColony(true)}
+            onApplySeedCode={handleApplySeedCode}
+            onImportJson={(payload) => {
+              const res = handleImportJson(payload);
+              if (res.ok) setScreen('sim');
+              return res;
+            }}
+            onReturnToSim={() => setScreen('sim')}
+          />
+        </Suspense>
+      </LabErrorBoundary>
     );
   }
 
   if (screen === 'dashboard') {
     return (
-      <Suspense fallback={<ViewLoadingFallback />}>
-        <ColonyDashboardView
-          engine={engine}
-          snapshot={snapshot}
-          onOpenSetup={() => setScreen('setup')}
-          onOpenTerrarium={() => setScreen('sim')}
-          onForceRefresh={refreshSnapshot}
-          onManualSave={handleManualSave}
-          onImportJson={handleImportJson}
-          onResetAutosave={handleResetAutosave}
-        />
-      </Suspense>
+      <LabErrorBoundary
+        key="dashboard"
+        title="Colony Dashboard Unavailable"
+        onResetAutosave={handleResetAutosave}
+        onRetry={refreshSnapshot}
+      >
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <ColonyDashboardView
+            engine={engine}
+            snapshot={snapshot}
+            onOpenSetup={() => setScreen('setup')}
+            onOpenTerrarium={() => setScreen('sim')}
+            onForceRefresh={refreshSnapshot}
+            onManualSave={handleManualSave}
+            onImportJson={handleImportJson}
+            onResetAutosave={handleResetAutosave}
+          />
+        </Suspense>
+      </LabErrorBoundary>
     );
   }
 
   return (
-    <SimulationHudView
-      engine={engine}
-      snapshot={snapshot}
-      speed={speed}
-      onChangeSpeed={setSpeed}
-      onOpenSetup={() => setScreen('setup')}
-      onOpenDashboard={handleOpenDashboard}
-      onForceRefresh={refreshSnapshot}
-    />
+    <LabErrorBoundary
+      key="sim"
+      title="Formicarium Viewport Interrupted"
+      onResetAutosave={handleResetAutosave}
+      onRetry={refreshSnapshot}
+    >
+      <SimulationHudView
+        engine={engine}
+        snapshot={snapshot}
+        speed={speed}
+        onChangeSpeed={setSpeed}
+        onOpenSetup={() => setScreen('setup')}
+        onOpenDashboard={handleOpenDashboard}
+        onForceRefresh={refreshSnapshot}
+      />
+    </LabErrorBoundary>
   );
 };
 
