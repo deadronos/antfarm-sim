@@ -32,7 +32,7 @@ interface Terrarium3DProps {
   onExitFollow?: () => void;
 }
 
-export const Terrarium3D: React.FC<Terrarium3DProps> = ({
+export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
   engine,
   speed,
   activeTool,
@@ -171,4 +171,6 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       )}
     </div>
   );
-};
+});
+
+Terrarium3D.displayName = 'Terrarium3D';

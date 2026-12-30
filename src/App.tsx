@@ -29,6 +29,11 @@ const DEFAULT_CONFIG: ColonyConfig = {
   substrateId: 'sandy_loam',
 };
 
+const DASHBOARD_TICK_MS = 220;
+const MAX_DASHBOARD_ELAPSED_S = 0.25;
+// Slightly below AntColonyEngine.step's 0.045s internal realDt clamp so substeps never lose time
+const MAX_SIM_SUBSTEP_S = 0.044;
+
 export const App: React.FC = () => {
   const [screen, setScreen] = useState<ViewScreen>('sim');
   const [speed, setSpeed] = useState<SimSpeed>(1);
@@ -51,14 +56,25 @@ export const App: React.FC = () => {
     setSnapshot(engine.getSnapshot());
   }, [engine]);
 
-  // Keep UI telemetry synced smoothly; gently tick simulation when viewing Dashboard
+  // Keep UI telemetry synced smoothly; advance simulation at true speed when viewing Dashboard
   useEffect(() => {
+    let lastTickMs = performance.now();
+
     const interval = window.setInterval(() => {
+      const now = performance.now();
+      const elapsedSec = Math.min(MAX_DASHBOARD_ELAPSED_S, Math.max(0, (now - lastTickMs) / 1000));
+      lastTickMs = now;
+
       if (screen === 'dashboard' && speed > 0) {
-        engine.step(0.25, speed);
+        let remaining = elapsedSec;
+        while (remaining > 1e-6) {
+          const stepDt = Math.min(remaining, MAX_SIM_SUBSTEP_S);
+          engine.step(stepDt, speed);
+          remaining -= stepDt;
+        }
       }
       setSnapshot(engine.getSnapshot());
-    }, 220);
+    }, DASHBOARD_TICK_MS);
     return () => window.clearInterval(interval);
   }, [engine, screen, speed]);
 
