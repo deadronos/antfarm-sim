@@ -936,12 +936,8 @@ export class TerrariumSceneController {
       this.updateVolumetricPheromones(eng);
     }
 
-    // 6. Anatomical GPU-Animated 3D Ants (clipped cleanly to active cutaway slice!)
-    const maxVisibleGz =
-      !this.state.xrayEarth && this.state.cutawaySlice < 0.992
-        ? this.state.cutawaySlice * GRID_D + 0.6
-        : Infinity;
-    const { selectedPos, selectedScale } = this.antRenderer.update(eng, maxVisibleGz);
+    // 6. Anatomical GPU-Animated 3D Ants (all ants stay live & visible: solid in back, inside X-Ray ghost shell in front!)
+    const { selectedPos, selectedScale } = this.antRenderer.update(eng);
     if (selectedPos && !isPrev) {
       this.selectRing.visible = true;
       this.selectRing.position.copy(selectedPos);
@@ -977,8 +973,8 @@ export class TerrariumSceneController {
       }
     }
 
-    // 8. Update instanced brood, waste, food, and particles (clipped to active cutaway slice!)
-    this.updateInstancedEntities(eng, maxVisibleGz);
+    // 8. Update instanced brood, waste, food, and particles
+    this.updateInstancedEntities(eng);
 
     if (!this.reducedMotion) {
       this.dustMotes.rotation.y = now * 0.00004;

@@ -178,9 +178,13 @@ export function createGranularSoilMaterial(clipPlane: THREE.Plane): THREE.MeshSt
 export class ChunkedVolumetricSoil {
   public readonly group = new THREE.Group();
   public readonly sliceClipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), WORLD_D * 0.55);
+  public readonly invSliceClipPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -WORLD_D * 0.55);
 
   private readonly soilMat: THREE.MeshStandardMaterial;
+  private readonly ghostSoilMat: THREE.MeshStandardMaterial;
+  private readonly ghostGroup = new THREE.Group();
   private readonly chunkMeshes: Array<THREE.Mesh | null> = new Array(TOTAL_CHUNKS).fill(null);
+  private readonly ghostChunkMeshes: Array<THREE.Mesh | null> = new Array(TOTAL_CHUNKS).fill(null);
 
   // 4 Outer Glass-Face Cross-Section Caps + Dynamic Cutaway Slice Cap
   private readonly capFront: GlassCrossSectionCap;
@@ -212,6 +216,20 @@ export class ChunkedVolumetricSoil {
 
   constructor() {
     this.soilMat = createGranularSoilMaterial(this.sliceClipPlane);
+    this.ghostSoilMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+      roughness: 0.72,
+      metalness: 0.0,
+      envMapIntensity: 0.25,
+      side: THREE.DoubleSide,
+      clippingPlanes: [this.invSliceClipPlane],
+    });
+    this.ghostGroup.visible = false;
+    this.ghostGroup.renderOrder = 8;
+    this.group.add(this.ghostGroup);
 
     // Build 4 outer glass-wall cross-section caps (4 px/cell high-res) + dynamic Z-slice cap
     this.capFront = new GlassCrossSectionCap(
@@ -267,13 +285,12 @@ export class ChunkedVolumetricSoil {
     this.capSlice.mesh.visible = false;
     this.group.add(this.capSlice.mesh);
 
-    // Fine 3D mineral sand grains instanced mesh
+    // Fine 3D mineral sand grains instanced mesh (visible in both solid & ghostly cutaway front!)
     this.grainGeo = new THREE.DodecahedronGeometry(0.036, 0);
     this.grainMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.88,
       metalness: 0.06,
-      clippingPlanes: [this.sliceClipPlane],
     });
     this.grainInst = new THREE.InstancedMesh(this.grainGeo, this.grainMat, MAX_FINE_GRAINS);
     this.grainInst.count = 0;
@@ -291,16 +308,18 @@ export class ChunkedVolumetricSoil {
 
     const cutWorldZ = (clampedSlice - 0.5) * WORLD_D;
     this.sliceClipPlane.constant = clampedSlice >= 0.995 ? WORLD_D * 0.6 : cutWorldZ;
+    this.invSliceClipPlane.constant = -cutWorldZ;
 
     if (xrayChanged) {
       this.soilMat.transparent = xray;
-      this.soilMat.opacity = xray ? 0.28 : 1.0;
+      this.soilMat.opacity = xray ? 0.24 : 1.0;
       this.soilMat.depthWrite = !xray;
       this.soilMat.side = THREE.DoubleSide;
       this.soilMat.needsUpdate = true;
     }
 
     const isSliced = clampedSlice < 0.992;
+    this.ghostGroup.visible = !xray && isSliced;
     this.capFront.mesh.visible = !xray && !isSliced;
     this.capBack.mesh.visible = !xray;
     this.capLeft.mesh.visible = !xray;
@@ -602,11 +621,16 @@ export class ChunkedVolumetricSoil {
     }
 
     const oldMesh = this.chunkMeshes[chunkIdx];
+    const oldGhost = this.ghostChunkMeshes[chunkIdx];
     if (positions.length === 0) {
       if (oldMesh) {
         this.group.remove(oldMesh);
         oldMesh.geometry.dispose();
         this.chunkMeshes[chunkIdx] = null;
+      }
+      if (oldGhost) {
+        this.ghostGroup.remove(oldGhost);
+        this.ghostChunkMeshes[chunkIdx] = null;
       }
       return;
     }
@@ -626,6 +650,16 @@ export class ChunkedVolumetricSoil {
       this.group.add(mesh);
       this.chunkMeshes[chunkIdx] = mesh;
     }
+
+    // Share the exact same BufferGeometry for the ghostly X-Ray shell of the sliced-away front volume!
+    if (oldGhost) {
+      oldGhost.geometry = geo;
+    } else {
+      const ghost = new THREE.Mesh(geo, this.ghostSoilMat);
+      ghost.renderOrder = 8;
+      this.ghostGroup.add(ghost);
+      this.ghostChunkMeshes[chunkIdx] = ghost;
+    }
   }
 
   public dispose(): void {
@@ -635,8 +669,10 @@ export class ChunkedVolumetricSoil {
         m.geometry.dispose();
         this.chunkMeshes[i] = null;
       }
+      this.ghostChunkMeshes[i] = null;
     }
     this.soilMat.dispose();
+    this.ghostSoilMat.dispose();
     this.capFront.dispose();
     this.capBack.dispose();
     this.capLeft.dispose();
