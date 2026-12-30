@@ -479,6 +479,11 @@ export class TerrainGrid {
     return sub.strataColors[sIdx];
   }
 
+  /** Re-seed resting surface & floor grains onto the current sculpted terrain */
+  public reseedRestingGrains(substrateId: SubstrateId, rng: RngFn): void {
+    this.seedInitialFineGrains(substrateId, rng);
+  }
+
   /** Populate thousands of fine resting mineral grains on the 3D topsoil & excavated chamber floors */
   private seedInitialFineGrains(substrateId: SubstrateId, rng: RngFn): void {
     this.grains = [];

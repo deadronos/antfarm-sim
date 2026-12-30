@@ -1,15 +1,21 @@
 import { AntColonyEngine } from './AntColonyEngine';
 import { FIELD_D, FIELD_H, FIELD_W, GRID_D, GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP } from './config';
 import { clamp } from './math';
-import { Pebble } from './TerrainGrid';
+import { createMulberry32 } from './prng';
+import { MAX_FINE_GRAINS, Pebble } from './TerrainGrid';
 import {
+  AntCaste,
   AntEntity,
+  AntRole,
+  AntTask,
   BroodItem,
+  CarryItem,
   Chamber,
   ColonyConfig,
   ColonyFocus,
   FieldLogEntry,
   FoodDrop,
+  FoodKind,
   GranularGrain,
   HeatingPadMode,
   SpeciesId,
@@ -20,6 +26,63 @@ import {
 
 export const PERSISTENCE_SCHEMA_VERSION = 2;
 export const AUTOSAVE_STORAGE_KEY = 'formicarium_lab_autosave_v2';
+
+export const MAX_SAVED_ANTS = 300;
+export const MAX_SAVED_BROOD = 128;
+export const MAX_SAVED_FOOD_DROPS = 128;
+export const MAX_SAVED_WASTE_ITEMS = 64;
+export const MAX_SAVED_CHAMBERS = 32;
+export const MAX_SAVED_FIELD_LOG = 200;
+export const MAX_SAVED_HISTORY = 200;
+export const MAX_SAVED_PEBBLES = 2000;
+export const MAX_SAVED_ACTIVE_GRAINS = MAX_FINE_GRAINS;
+
+const VALID_CASTES = new Set<AntCaste>(['queen', 'minor', 'major']);
+const VALID_ROLES = new Set<AntRole>(['queen', 'forager', 'excavator', 'nurse', 'soldier']);
+const VALID_TASKS = new Set<AntTask>([
+  'foraging',
+  'digging',
+  'returning_food',
+  'carrying_soil',
+  'carrying_waste',
+  'tending_brood',
+  'carrying_brood',
+  'tending_fungus',
+  'trophallaxis',
+  'patrolling',
+  'alarm_response',
+  'laying_eggs',
+  'resting',
+]);
+const VALID_CARRY_ITEMS = new Set<CarryItem>([
+  'none',
+  'honeydew',
+  'seed',
+  'protein',
+  'leaf',
+  'soil',
+  'brood',
+  'waste',
+]);
+const VALID_BROOD_STAGES = new Set<BroodItem['stage']>(['egg', 'larva', 'pupa']);
+const VALID_FOOD_KINDS = new Set<FoodKind>(['honeydew', 'seed', 'protein', 'leaf']);
+const VALID_WASTE_KINDS = new Set<WasteItem['kind']>(['corpse', 'refuse']);
+const VALID_CHAMBER_KINDS = new Set<Chamber['kind']>([
+  'queen',
+  'nursery',
+  'granary',
+  'compost',
+  'fungus',
+  'excavated',
+]);
+const VALID_LOG_CATEGORIES = new Set<FieldLogEntry['category']>([
+  'forage',
+  'excavate',
+  'brood',
+  'climate',
+  'social',
+  'alarm',
+]);
 
 export interface SerializedColonyV1 {
   schemaVersion: 2;
@@ -267,6 +330,432 @@ function finiteOr(v: unknown, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function sanitizeAnt(raw: unknown, idx: number): { ok: true; value: AntEntity } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Snapshot ant[${idx}] must be an object.` };
+  }
+  const caste = raw.caste as AntCaste;
+  const role = raw.role as AntRole;
+  const task = raw.task as AntTask;
+  const carrying = raw.carrying as CarryItem;
+  if (!VALID_CASTES.has(caste)) {
+    return { ok: false, error: `Snapshot ant[${idx}] has invalid caste (${String(raw.caste)}).` };
+  }
+  if (!VALID_ROLES.has(role)) {
+    return { ok: false, error: `Snapshot ant[${idx}] has invalid role (${String(raw.role)}).` };
+  }
+  if (!VALID_TASKS.has(task)) {
+    return { ok: false, error: `Snapshot ant[${idx}] has invalid task (${String(raw.task)}).` };
+  }
+  if (!VALID_CARRY_ITEMS.has(carrying)) {
+    return { ok: false, error: `Snapshot ant[${idx}] has invalid carrying item (${String(raw.carrying)}).` };
+  }
+
+  const requiredNums: ReadonlyArray<keyof AntEntity> = [
+    'id',
+    'x',
+    'y',
+    'z',
+    'vx',
+    'vy',
+    'vz',
+    'angle',
+    'dirX',
+    'dirY',
+    'dirZ',
+    'normX',
+    'normY',
+    'normZ',
+    'renderFlip',
+    'surfaceNormalAngle',
+    'wallRoll',
+    'wallSlideDir',
+    'stuckTimer',
+    'anchorX',
+    'anchorY',
+    'anchorZ',
+    'speedNorm',
+    'crop',
+    'energy',
+    'sclerotization',
+    'ageHours',
+    'targetX',
+    'targetY',
+    'targetZ',
+    'legPhase',
+    'antennaPhase',
+    'mandibleOpen',
+    'stateTimer',
+  ];
+  for (const key of requiredNums) {
+    if (!isFiniteNumber(raw[key])) {
+      return { ok: false, error: `Snapshot ant[${idx}].${key} must be a finite number.` };
+    }
+  }
+  if (raw.partnerId !== null && raw.partnerId !== undefined && !isFiniteNumber(raw.partnerId)) {
+    return { ok: false, error: `Snapshot ant[${idx}].partnerId must be a finite number or null.` };
+  }
+  if (typeof raw.logMessage !== 'string') {
+    return { ok: false, error: `Snapshot ant[${idx}].logMessage must be a string.` };
+  }
+
+  return {
+    ok: true,
+    value: {
+      id: Math.max(1, Math.floor(raw.id as number)),
+      caste,
+      role,
+      x: clamp(raw.x as number, 0, GRID_W),
+      y: clamp(raw.y as number, 0, GRID_H),
+      z: clamp(raw.z as number, 0, GRID_D),
+      vx: raw.vx as number,
+      vy: raw.vy as number,
+      vz: raw.vz as number,
+      angle: raw.angle as number,
+      dirX: raw.dirX as number,
+      dirY: raw.dirY as number,
+      dirZ: raw.dirZ as number,
+      normX: raw.normX as number,
+      normY: raw.normY as number,
+      normZ: raw.normZ as number,
+      renderFlip: raw.renderFlip as number,
+      surfaceNormalAngle: raw.surfaceNormalAngle as number,
+      wallRoll: raw.wallRoll as number,
+      wallSlideDir: raw.wallSlideDir as number,
+      stuckTimer: Math.max(0, raw.stuckTimer as number),
+      anchorX: clamp(raw.anchorX as number, 0, GRID_W),
+      anchorY: clamp(raw.anchorY as number, 0, GRID_H),
+      anchorZ: clamp(raw.anchorZ as number, 0, GRID_D),
+      speedNorm: clamp(raw.speedNorm as number, 0, 1),
+      task,
+      carrying,
+      crop: clamp(raw.crop as number, 0, 1),
+      energy: clamp(raw.energy as number, 0, 1),
+      sclerotization: clamp(raw.sclerotization as number, 0, 1),
+      ageHours: Math.max(0, raw.ageHours as number),
+      targetX: clamp(raw.targetX as number, 0, GRID_W),
+      targetY: clamp(raw.targetY as number, 0, GRID_H),
+      targetZ: clamp(raw.targetZ as number, 0, GRID_D),
+      legPhase: raw.legPhase as number,
+      antennaPhase: raw.antennaPhase as number,
+      mandibleOpen: clamp(raw.mandibleOpen as number, 0, 1),
+      stateTimer: Math.max(0, raw.stateTimer as number),
+      partnerId: isFiniteNumber(raw.partnerId) ? Math.max(1, Math.floor(raw.partnerId)) : null,
+      logMessage: raw.logMessage.slice(0, 256),
+    },
+  };
+}
+
+function sanitizeBrood(raw: unknown, idx: number): { ok: true; value: BroodItem } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Snapshot brood[${idx}] must be an object.` };
+  }
+  const stage = raw.stage as BroodItem['stage'];
+  if (!VALID_BROOD_STAGES.has(stage)) {
+    return { ok: false, error: `Snapshot brood[${idx}] has invalid stage (${String(raw.stage)}).` };
+  }
+  if (
+    !isFiniteNumber(raw.id) ||
+    !isFiniteNumber(raw.progress) ||
+    !isFiniteNumber(raw.x) ||
+    !isFiniteNumber(raw.y) ||
+    !isFiniteNumber(raw.z)
+  ) {
+    return { ok: false, error: `Snapshot brood[${idx}] has non-finite numeric fields.` };
+  }
+  if (raw.carriedByAntId !== null && raw.carriedByAntId !== undefined && !isFiniteNumber(raw.carriedByAntId)) {
+    return { ok: false, error: `Snapshot brood[${idx}].carriedByAntId must be a finite number or null.` };
+  }
+  return {
+    ok: true,
+    value: {
+      id: Math.max(1, Math.floor(raw.id)),
+      stage,
+      progress: clamp(raw.progress, 0, 1),
+      x: clamp(raw.x, 0, GRID_W),
+      y: clamp(raw.y, 0, GRID_H),
+      z: clamp(raw.z, 0, GRID_D),
+      carriedByAntId: isFiniteNumber(raw.carriedByAntId)
+        ? Math.max(1, Math.floor(raw.carriedByAntId))
+        : null,
+    },
+  };
+}
+
+function sanitizeFoodDrop(raw: unknown, idx: number): { ok: true; value: FoodDrop } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Snapshot foodDrops[${idx}] must be an object.` };
+  }
+  const kind = raw.kind as FoodKind;
+  if (!VALID_FOOD_KINDS.has(kind)) {
+    return { ok: false, error: `Snapshot foodDrops[${idx}] has invalid kind (${String(raw.kind)}).` };
+  }
+  if (
+    !isFiniteNumber(raw.id) ||
+    !isFiniteNumber(raw.x) ||
+    !isFiniteNumber(raw.y) ||
+    !isFiniteNumber(raw.z) ||
+    !isFiniteNumber(raw.amount) ||
+    !isFiniteNumber(raw.maxAmount)
+  ) {
+    return { ok: false, error: `Snapshot foodDrops[${idx}] has non-finite numeric fields.` };
+  }
+  const maxAmount = Math.max(0.01, raw.maxAmount);
+  return {
+    ok: true,
+    value: {
+      id: Math.max(1, Math.floor(raw.id)),
+      x: clamp(raw.x, 0, GRID_W),
+      y: clamp(raw.y, 0, GRID_H),
+      z: clamp(raw.z, 0, GRID_D),
+      amount: clamp(raw.amount, 0, maxAmount),
+      maxAmount,
+      kind,
+    },
+  };
+}
+
+function sanitizeWasteItem(raw: unknown, idx: number): { ok: true; value: WasteItem } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Snapshot wasteItems[${idx}] must be an object.` };
+  }
+  const kind = raw.kind as WasteItem['kind'];
+  if (!VALID_WASTE_KINDS.has(kind)) {
+    return { ok: false, error: `Snapshot wasteItems[${idx}] has invalid kind (${String(raw.kind)}).` };
+  }
+  if (
+    !isFiniteNumber(raw.id) ||
+    !isFiniteNumber(raw.x) ||
+    !isFiniteNumber(raw.y) ||
+    !isFiniteNumber(raw.z) ||
+    !isFiniteNumber(raw.decay)
+  ) {
+    return { ok: false, error: `Snapshot wasteItems[${idx}] has non-finite numeric fields.` };
+  }
+  if (raw.carriedByAntId !== null && raw.carriedByAntId !== undefined && !isFiniteNumber(raw.carriedByAntId)) {
+    return { ok: false, error: `Snapshot wasteItems[${idx}].carriedByAntId must be a finite number or null.` };
+  }
+  if (typeof raw.inCompost !== 'boolean') {
+    return { ok: false, error: `Snapshot wasteItems[${idx}].inCompost must be a boolean.` };
+  }
+  return {
+    ok: true,
+    value: {
+      id: Math.max(1, Math.floor(raw.id)),
+      kind,
+      x: clamp(raw.x, 0, GRID_W),
+      y: clamp(raw.y, 0, GRID_H),
+      z: clamp(raw.z, 0, GRID_D),
+      carriedByAntId: isFiniteNumber(raw.carriedByAntId)
+        ? Math.max(1, Math.floor(raw.carriedByAntId))
+        : null,
+      inCompost: raw.inCompost,
+      decay: clamp(raw.decay, 0, 1),
+    },
+  };
+}
+
+function sanitizeChamber(raw: unknown, idx: number): { ok: true; value: Chamber } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Snapshot chambers[${idx}] must be an object.` };
+  }
+  const kind = raw.kind as Chamber['kind'];
+  if (!VALID_CHAMBER_KINDS.has(kind)) {
+    return { ok: false, error: `Snapshot chambers[${idx}] has invalid kind (${String(raw.kind)}).` };
+  }
+  if (typeof raw.id !== 'string' || typeof raw.name !== 'string') {
+    return { ok: false, error: `Snapshot chambers[${idx}] must have string id and name.` };
+  }
+  if (
+    !isFiniteNumber(raw.x) ||
+    !isFiniteNumber(raw.y) ||
+    !isFiniteNumber(raw.z) ||
+    !isFiniteNumber(raw.radius) ||
+    !isFiniteNumber(raw.depthCm)
+  ) {
+    return { ok: false, error: `Snapshot chambers[${idx}] has non-finite numeric fields.` };
+  }
+  return {
+    ok: true,
+    value: {
+      id: raw.id.slice(0, 64),
+      name: raw.name.slice(0, 64),
+      kind,
+      x: clamp(raw.x, 0, GRID_W),
+      y: clamp(raw.y, 0, GRID_H),
+      z: clamp(raw.z, 0, GRID_D),
+      radius: clamp(raw.radius, 0.5, 32),
+      depthCm: Math.max(0, raw.depthCm),
+    },
+  };
+}
+
+function sanitizeFieldLogEntry(
+  raw: unknown,
+  idx: number
+): { ok: true; value: FieldLogEntry } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Snapshot fieldLog[${idx}] must be an object.` };
+  }
+  const category = raw.category as FieldLogEntry['category'];
+  if (!VALID_LOG_CATEGORIES.has(category)) {
+    return { ok: false, error: `Snapshot fieldLog[${idx}] has invalid category (${String(raw.category)}).` };
+  }
+  if (
+    !isFiniteNumber(raw.id) ||
+    !isFiniteNumber(raw.day) ||
+    typeof raw.timeStr !== 'string' ||
+    typeof raw.message !== 'string'
+  ) {
+    return { ok: false, error: `Snapshot fieldLog[${idx}] has malformed fields.` };
+  }
+  return {
+    ok: true,
+    value: {
+      id: Math.max(1, Math.floor(raw.id)),
+      day: Math.max(1, Math.floor(raw.day)),
+      timeStr: raw.timeStr.slice(0, 16),
+      category,
+      message: raw.message.slice(0, 256),
+    },
+  };
+}
+
+function sanitizeTelemetryPoint(
+  raw: unknown,
+  idx: number
+): { ok: true; value: TelemetryPoint } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Snapshot history[${idx}] must be an object.` };
+  }
+  if (
+    !isFiniteNumber(raw.day) ||
+    !isFiniteNumber(raw.hour) ||
+    !isFiniteNumber(raw.population) ||
+    !isFiniteNumber(raw.brood) ||
+    !isFiniteNumber(raw.nectarPct) ||
+    !isFiniteNumber(raw.proteinPct) ||
+    !isFiniteNumber(raw.moisturePct) ||
+    !isFiniteNumber(raw.excavatedCm3)
+  ) {
+    return { ok: false, error: `Snapshot history[${idx}] has non-finite numeric fields.` };
+  }
+  return {
+    ok: true,
+    value: {
+      day: Math.max(1, Math.floor(raw.day)),
+      hour: clamp(Math.floor(raw.hour), 0, 23),
+      population: Math.max(0, Math.round(raw.population)),
+      brood: Math.max(0, Math.round(raw.brood)),
+      nectarPct: clamp(raw.nectarPct, 0, 100),
+      proteinPct: clamp(raw.proteinPct, 0, 100),
+      moisturePct: clamp(raw.moisturePct, 0, 100),
+      excavatedCm3: Math.max(0, raw.excavatedCm3),
+    },
+  };
+}
+
+function sanitizePebble(raw: unknown, idx: number): { ok: true; value: Pebble } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Snapshot pebbles[${idx}] must be an object.` };
+  }
+  if (
+    !isFiniteNumber(raw.x) ||
+    !isFiniteNumber(raw.y) ||
+    !isFiniteNumber(raw.z) ||
+    !isFiniteNumber(raw.rx) ||
+    !isFiniteNumber(raw.ry) ||
+    !isFiniteNumber(raw.rz) ||
+    !isFiniteNumber(raw.shade)
+  ) {
+    return { ok: false, error: `Snapshot pebbles[${idx}] has non-finite numeric fields.` };
+  }
+  return {
+    ok: true,
+    value: {
+      x: clamp(raw.x, 0, GRID_W),
+      y: clamp(raw.y, 0, GRID_H),
+      z: clamp(raw.z, 0, GRID_D),
+      rx: clamp(raw.rx, 0.1, 12),
+      ry: clamp(raw.ry, 0.1, 12),
+      rz: clamp(raw.rz, 0.1, 12),
+      shade: clamp(raw.shade, 0.1, 3),
+    },
+  };
+}
+
+function sanitizeGrain(
+  raw: unknown,
+  idx: number
+): { ok: true; value: GranularGrain } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Snapshot activeGrains[${idx}] must be an object.` };
+  }
+  if (
+    !isFiniteNumber(raw.x) ||
+    !isFiniteNumber(raw.y) ||
+    !isFiniteNumber(raw.z) ||
+    !isFiniteNumber(raw.vx) ||
+    !isFiniteNumber(raw.vy) ||
+    !isFiniteNumber(raw.vz) ||
+    !isFiniteNumber(raw.color) ||
+    !isFiniteNumber(raw.size) ||
+    !isFiniteNumber(raw.age) ||
+    typeof raw.active !== 'boolean'
+  ) {
+    return { ok: false, error: `Snapshot activeGrains[${idx}] has malformed fields.` };
+  }
+  return {
+    ok: true,
+    value: {
+      x: clamp(raw.x, 0, GRID_W),
+      y: clamp(raw.y, 0, GRID_H),
+      z: clamp(raw.z, 0, GRID_D),
+      vx: raw.vx,
+      vy: raw.vy,
+      vz: raw.vz,
+      color: clamp(Math.floor(raw.color), 0, 0xffffff),
+      size: clamp(raw.size, 0.05, 4),
+      active: raw.active,
+      age: Math.max(0, raw.age),
+    },
+  };
+}
+
+function validateArray<T>(
+  raw: unknown,
+  name: string,
+  maxLen: number,
+  required: boolean,
+  sanitizer: (item: unknown, idx: number) => { ok: true; value: T } | { ok: false; error: string }
+): { ok: true; items: T[] } | { ok: false; error: string } {
+  if (raw === undefined) {
+    return required
+      ? { ok: false, error: `Snapshot is missing required ${name} array.` }
+      : { ok: true, items: [] };
+  }
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: `Snapshot ${name} must be an array.` };
+  }
+  if (raw.length > maxLen) {
+    return {
+      ok: false,
+      error: `Snapshot ${name} exceeds maximum allowed length (${raw.length} > ${maxLen}).`,
+    };
+  }
+  const items: T[] = new Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    const res = sanitizer(raw[i], i);
+    if (!res.ok) return res;
+    items[i] = res.value;
+  }
+  return { ok: true, items };
+}
+
 export function deserializeColony(
   engine: AntColonyEngine,
   payload: unknown
@@ -313,6 +802,78 @@ export function deserializeColony(
   ) {
     return { ok: false, error: 'Snapshot entity arrays are malformed.' };
   }
+
+  // Validate surfaceY heightmap values before mutating engine
+  const nextSurfaceY = new Float32Array(GRID_W * GRID_D);
+  for (let i = 0; i < GRID_W * GRID_D; i++) {
+    const sy = grid.surfaceY[i];
+    if (!isFiniteNumber(sy)) {
+      return { ok: false, error: `Snapshot grid.surfaceY[${i}] must be a finite number.` };
+    }
+    nextSurfaceY[i] = clamp(sy, 4, GRID_H - 6);
+  }
+
+  // Validate and sanitize all entity arrays BEFORE mutating engine
+  const antsRes = validateArray(payload.ants, 'ants', MAX_SAVED_ANTS, true, sanitizeAnt);
+  if (!antsRes.ok) return antsRes;
+  const broodRes = validateArray(payload.brood, 'brood', MAX_SAVED_BROOD, true, sanitizeBrood);
+  if (!broodRes.ok) return broodRes;
+  const foodRes = validateArray(
+    payload.foodDrops,
+    'foodDrops',
+    MAX_SAVED_FOOD_DROPS,
+    true,
+    sanitizeFoodDrop
+  );
+  if (!foodRes.ok) return foodRes;
+  const wasteRes = validateArray(
+    payload.wasteItems,
+    'wasteItems',
+    MAX_SAVED_WASTE_ITEMS,
+    false,
+    sanitizeWasteItem
+  );
+  if (!wasteRes.ok) return wasteRes;
+  const chambersRes = validateArray(
+    payload.chambers,
+    'chambers',
+    MAX_SAVED_CHAMBERS,
+    true,
+    sanitizeChamber
+  );
+  if (!chambersRes.ok) return chambersRes;
+  const logRes = validateArray(
+    payload.fieldLog,
+    'fieldLog',
+    MAX_SAVED_FIELD_LOG,
+    false,
+    sanitizeFieldLogEntry
+  );
+  if (!logRes.ok) return logRes;
+  const historyRes = validateArray(
+    payload.history,
+    'history',
+    MAX_SAVED_HISTORY,
+    false,
+    sanitizeTelemetryPoint
+  );
+  if (!historyRes.ok) return historyRes;
+  const pebblesRes = validateArray(
+    grid.pebbles,
+    'grid.pebbles',
+    MAX_SAVED_PEBBLES,
+    false,
+    sanitizePebble
+  );
+  if (!pebblesRes.ok) return pebblesRes;
+  const grainsRes = validateArray(
+    payload.activeGrains,
+    'activeGrains',
+    MAX_SAVED_ACTIVE_GRAINS,
+    false,
+    sanitizeGrain
+  );
+  if (!grainsRes.ok) return grainsRes;
 
   // Decode 3D grids into temporary buffers first so a corrupt payload never partially mutates engine
   const voxelTotal = GRID_W * GRID_H * GRID_D;
@@ -378,13 +939,8 @@ export function deserializeColony(
   engine.soil.set(nextSoil);
   engine.moisture.set(nextMoisture);
   engine.rockMask.set(nextRock);
-  for (let i = 0; i < GRID_W * GRID_D; i++) {
-    const sy = Number(grid.surfaceY[i]);
-    engine.surfaceY[i] = Number.isFinite(sy) ? clamp(sy, 4, GRID_H - 6) : engine.surfaceY[i];
-  }
-  engine.terrain.pebbles = Array.isArray(grid.pebbles)
-    ? (grid.pebbles as Pebble[]).map((p) => ({ ...p }))
-    : [];
+  engine.surfaceY.set(nextSurfaceY);
+  engine.terrain.pebbles = pebblesRes.items;
   engine.terrain.excavatedCells = Math.max(0, finiteOr(vitals.excavatedCells, 0));
 
   engine.nectarPct = clamp(finiteOr(vitals.nectarPct, 50), 0, 100);
@@ -441,30 +997,30 @@ export function deserializeColony(
     });
   }
 
-  if (Array.isArray(payload.activeGrains)) {
-    const restoredActive = (payload.activeGrains as GranularGrain[]).map((g) => ({ ...g }));
-    // Keep resting grains from reset and append restored in-flight active grains
-    engine.terrain.grains = engine.terrain.grains
-      .filter((g) => !g.active)
-      .concat(restoredActive);
+  // Re-seed resting grains onto the restored sculpted terrain using a dedicated seeded PRNG
+  // so engine.getRngState() continues to round-trip identically.
+  const grainRng = createMulberry32((seed ^ 0x9e3779b9) >>> 0);
+  engine.terrain.reseedRestingGrains(substrateId, grainRng);
+  if (grainsRes.items.length > 0) {
+    const keepResting = Math.max(0, MAX_FINE_GRAINS - grainsRes.items.length);
+    engine.terrain.grains =
+      engine.terrain.grains.length > keepResting
+        ? engine.terrain.grains.slice(0, keepResting).concat(grainsRes.items)
+        : engine.terrain.grains.concat(grainsRes.items);
+    engine.terrain.grainsDirty = true;
+    engine.terrain.grainColorsDirty = true;
   }
 
-  engine.ants = (payload.ants as AntEntity[]).map((a) => ({ ...a }));
-  engine.brood = (payload.brood as BroodItem[]).map((b) => ({ ...b }));
-  engine.foodDrops = (payload.foodDrops as FoodDrop[]).map((f) => ({ ...f }));
-  engine.wasteItems = Array.isArray(payload.wasteItems)
-    ? (payload.wasteItems as WasteItem[]).map((w) => ({ ...w }))
-    : [];
-  engine.chambers = (payload.chambers as Chamber[]).map((c) => ({ ...c }));
-  engine.fieldLog = Array.isArray(payload.fieldLog)
-    ? (payload.fieldLog as FieldLogEntry[]).slice(0, 20).map((l) => ({ ...l }))
-    : [];
-  engine.history = Array.isArray(payload.history)
-    ? (payload.history as TelemetryPoint[]).slice(-28).map((h) => ({ ...h }))
-    : [];
+  engine.ants = antsRes.items;
+  engine.brood = broodRes.items;
+  engine.foodDrops = foodRes.items;
+  engine.wasteItems = wasteRes.items;
+  engine.chambers = chambersRes.items;
+  engine.fieldLog = logRes.items.slice(0, 20);
+  engine.history = historyRes.items.slice(-28);
   engine.selectedAntId =
-    typeof payload.selectedAntId === 'number'
-      ? payload.selectedAntId
+    isFiniteNumber(payload.selectedAntId)
+      ? Math.max(1, Math.floor(payload.selectedAntId))
       : engine.ants[1]?.id ?? engine.ants[0]?.id ?? null;
 
   engine.terrain.markAllChunksDirty();

@@ -33,6 +33,8 @@ import {
   WasteItem,
 } from './types';
 
+export const MAX_PARTICLES = 240;
+
 export class AntColonyEngine {
   public colonyName: string;
   public speciesId: SpeciesId;
@@ -879,7 +881,7 @@ export class AntColonyEngine {
     for (let i = 0; i < count; i++) {
       const px = clamp(centerX + (this.rng() - 0.5) * spread * 1.8, 3, GRID_W - 4);
       const pz = clamp(centerZ + (this.rng() - 0.5) * spread * 1.8, 3, GRID_D - 4);
-      this.particles.push({
+      this.pushParticle({
         x: px,
         y: 2 + this.rng() * 7,
         z: pz,
@@ -1036,7 +1038,7 @@ export class AntColonyEngine {
         this.moisturePct,
         (x, y, z) => this.fields.sampleMoisture(x, y, z),
         this.rng,
-        (p) => this.particles.push(p)
+        (p) => this.pushParticle(p)
       );
       if (settled) this.nav.markDirty(false);
     }
@@ -1145,7 +1147,7 @@ export class AntColonyEngine {
 
     checkTrophallaxisEncounters(this.ants, this.spatialHash, this.elapsedSimSeconds, (particle) => {
       this.trophallaxisEvents++;
-      this.particles.push(particle);
+      this.pushParticle(particle);
     });
 
     // Settle food drops smoothly onto the 3D floor below whenever underlying soil is excavated
@@ -1160,6 +1162,13 @@ export class AntColonyEngine {
         f.y = Math.min(floorY, f.y + 14 * dt);
       }
     }
+  }
+
+  private pushParticle(particle: SoilParticle): void {
+    if (this.particles.length >= MAX_PARTICLES) {
+      this.particles.shift();
+    }
+    this.particles.push(particle);
   }
 
   private updateParticles(dt: number): void {
