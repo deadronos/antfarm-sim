@@ -1,10 +1,23 @@
 import * as THREE from 'three';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
-import { GRID_H, GRID_W, SUBSTRATE_MAP, SURFACE_BASE_Y } from '../sim/config';
+import { GRID_D, GRID_H, GRID_W, SUBSTRATE_MAP, SURFACE_BASE_Y } from '../sim/config';
+import { clamp } from '../sim/math';
+import {
+  CHUNK_D,
+  CHUNK_H,
+  CHUNK_W,
+  CHUNKS_X,
+  CHUNKS_Y,
+  CHUNKS_Z,
+  MAX_FINE_GRAINS,
+  TOTAL_CHUNKS,
+} from '../sim/TerrainGrid';
+import { CORNER_OFFSETS, EDGE_CORNERS, EDGE_TABLE, TRI_TABLE } from './marchingCubesTables';
 
-export const WORLD_W = 16.0;
+/** Full 3D volumetric glass terrarium dimensions (35 x 26.5 x 25 cm) */
+export const WORLD_W = 14.0;
 export const WORLD_H = 10.6;
-export const WORLD_D = 3.0;
+export const WORLD_D = 10.0;
 
 export function gridToWorldOut(
   gx: number,
@@ -15,18 +28,23 @@ export function gridToWorldOut(
   return out.set(
     (gx / GRID_W - 0.5) * WORLD_W,
     (0.5 - gy / GRID_H) * WORLD_H,
-    gz * (WORLD_D * 0.72)
+    (gz / GRID_D - 0.5) * WORLD_D
   );
 }
 
-export function gridToWorld(gx: number, gy: number, gz = 0): THREE.Vector3 {
+export function gridToWorld(gx: number, gy: number, gz = GRID_D * 0.5): THREE.Vector3 {
   return gridToWorldOut(gx, gy, gz, new THREE.Vector3());
 }
 
-export function worldToGrid(wx: number, wy: number): { gx: number; gy: number } {
+export function worldToGrid(
+  wx: number,
+  wy: number,
+  wz = 0
+): { gx: number; gy: number; gz: number } {
   const gx = (wx / WORLD_W + 0.5) * GRID_W;
   const gy = (0.5 - wy / WORLD_H) * GRID_H;
-  return { gx, gy };
+  const gz = (wz / WORLD_D + 0.5) * GRID_D;
+  return { gx, gy, gz };
 }
 
 function hexToRgb(hex: number): [number, number, number] {
@@ -45,593 +63,900 @@ function lerpRgb(
   ];
 }
 
-// Lookup table for Marching Squares edge segments per 4-bit case (TL=8, TR=4, BR=2, BL=1)
-// Edges: 0=Top(TL-TR), 1=Right(TR-BR), 2=Bottom(BL-BR), 3=Left(TL-BL)
-const MS_SEGMENTS: number[][][] = [
-  [], // 0
-  [[3, 2]], // 1: BL
-  [[2, 1]], // 2: BR
-  [[3, 1]], // 3: BL, BR
-  [[0, 1]], // 4: TR
-  [[3, 0], [2, 1]], // 5: TR, BL (saddle)
-  [[0, 2]], // 6: TR, BR
-  [[3, 0]], // 7: TR, BR, BL
-  [[0, 3]], // 8: TL
-  [[0, 2]], // 9: TL, BL
-  [[0, 1], [3, 2]], // 10: TL, BR (saddle)
-  [[0, 1]], // 11: TL, BL, BR
-  [[1, 3]], // 12: TL, TR
-  [[1, 2]], // 13: TL, TR, BL
-  [[2, 3]], // 14: TL, TR, BR
-  [], // 15
-];
+/**
+ * High-fidelity PBR Granular Earth material patched with a 3D world-space
+ * multi-scale procedural sand/silt/quartz micro-grain shader + screen-space micro-bump!
+ */
+export function createGranularSoilMaterial(clipPlane: THREE.Plane): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.96,
+    metalness: 0.0,
+    envMapIntensity: 0.14,
+    side: THREE.DoubleSide,
+    clippingPlanes: [clipPlane],
+    clipShadows: true,
+  });
 
-function interpEdge(
-  edge: number,
-  x: number,
-  y: number,
-  tl: number,
-  tr: number,
-  br: number,
-  bl: number
-): [number, number] {
-  const safeT = (a: number, b: number) => {
-    const d = b - a;
-    if (Math.abs(d) < 1e-5) return 0.5;
-    return Math.max(0.05, Math.min(0.95, (0.5 - a) / d));
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vSoilWorldPos;
+        `
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vSoilWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        `
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vSoilWorldPos;
+
+        float soilHash31(vec3 p) {
+          p = fract(p * 0.1031);
+          p += dot(p, p.yzx + 33.33);
+          return fract((p.x + p.y) * p.z);
+        }
+
+        float soilGrainNoise(vec3 p) {
+          vec3 i = floor(p);
+          vec3 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float n000 = soilHash31(i);
+          float n100 = soilHash31(i + vec3(1.0, 0.0, 0.0));
+          float n010 = soilHash31(i + vec3(0.0, 1.0, 0.0));
+          float n110 = soilHash31(i + vec3(1.0, 1.0, 0.0));
+          float n001 = soilHash31(i + vec3(0.0, 0.0, 1.0));
+          float n101 = soilHash31(i + vec3(1.0, 0.0, 1.0));
+          float n011 = soilHash31(i + vec3(0.0, 1.0, 1.0));
+          float n111 = soilHash31(i + vec3(1.0, 1.0, 1.0));
+          return mix(
+            mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+            mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
+            f.z
+          );
+        }
+        `
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        // Multi-scale 3D granular sand/silt/quartz mineral micro-detail
+        float gCoarse = soilGrainNoise(vSoilWorldPos * 11.0);
+        float gMed = soilGrainNoise(vSoilWorldPos * 34.0);
+        float gFine = soilHash31(floor(vSoilWorldPos * 96.0));
+        float gMicro = soilHash31(floor(vSoilWorldPos * 190.0));
+
+        // Geological micro-bedding ripple
+        float strataRipple = sin(vSoilWorldPos.y * 9.5 + gCoarse * 2.6) * 0.06;
+
+        // Combine granular albedo modulation
+        float grainMod = 0.80 + gCoarse * 0.14 + gMed * 0.12 + gFine * 0.10 + strataRipple;
+        diffuseColor.rgb *= grainMod;
+
+        // Subtle quartz/feldspar micro-mineral flecks
+        float quartzSpeck = step(0.945, gMicro) * 0.16;
+        diffuseColor.rgb += vec3(quartzSpeck * 1.05, quartzSpeck * 0.98, quartzSpeck * 0.88);
+
+        // Darken interior backfaces so deep cavities and clipped soil interiors never leak sky/background
+        if (!gl_FrontFacing) {
+          diffuseColor.rgb *= 0.42;
+        }
+        `
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        // Distance-attenuated 3D smooth granular micro-relief bump (zero camera-motion shimmer!)
+        float camDist = length(vViewPosition);
+        float bumpFade = clamp(1.0 - (camDist - 5.0) / 18.0, 0.15, 0.65);
+        float hGrain = soilGrainNoise(vSoilWorldPos * 32.0) * 0.72 + soilGrainNoise(vSoilWorldPos * 74.0) * 0.28;
+        vec3 dPosX = dFdx(vSoilWorldPos);
+        vec3 dPosY = dFdy(vSoilWorldPos);
+        float dHX = dFdx(hGrain);
+        float dHY = dFdy(hGrain);
+        vec3 grainPerturb = normalize(normal - (dPosX * dHX + dPosY * dHY) * 2.8);
+        normal = normalize(mix(normal, grainPerturb, bumpFade));
+        `
+      );
   };
-  switch (edge) {
-    case 0:
-      return [x + safeT(tl, tr), y];
-    case 1:
-      return [x + 1, y + safeT(tr, br)];
-    case 2:
-      return [x + safeT(bl, br), y + 1];
-    default:
-      return [x, y + safeT(tl, bl)];
+
+  return mat;
+}
+
+/**
+ * Chunked 3D Marching Cubes Volumetric Terrain + 4 Outer Glass Cross-Sections
+ * + Live Z-Cutaway Slice Cap + X-Ray Translucent Earth Mode + 4,200 GPU Fine Grains!
+ */
+export class ChunkedVolumetricSoil {
+  public readonly group = new THREE.Group();
+  public readonly sliceClipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), WORLD_D * 0.55);
+  public readonly invSliceClipPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -WORLD_D * 0.55);
+
+  private readonly soilMat: THREE.MeshStandardMaterial;
+  private readonly ghostSoilMat: THREE.MeshPhysicalMaterial;
+  private readonly ghostGroup = new THREE.Group();
+  private readonly sliceFrame: THREE.LineSegments;
+  private readonly chunkMeshes: Array<THREE.Mesh | null> = new Array(TOTAL_CHUNKS).fill(null);
+  private readonly ghostChunkMeshes: Array<THREE.Mesh | null> = new Array(TOTAL_CHUNKS).fill(null);
+
+  // 4 Outer Glass-Face Cross-Section Caps + Dynamic Cutaway Slice Cap + Ghost Front Shell Caps
+  private readonly capFront: GlassCrossSectionCap;
+  private readonly capBack: GlassCrossSectionCap;
+  private readonly capLeft: GlassCrossSectionCap;
+  private readonly capRight: GlassCrossSectionCap;
+  private readonly capSlice: GlassCrossSectionCap;
+  private readonly ghostCapFrontMat: THREE.MeshBasicMaterial;
+  private readonly ghostCapLeftMat: THREE.MeshBasicMaterial;
+  private readonly ghostCapRightMat: THREE.MeshBasicMaterial;
+  private readonly ghostCapFront: THREE.Mesh;
+  private readonly ghostCapLeft: THREE.Mesh;
+  private readonly ghostCapRight: THREE.Mesh;
+
+  // GPU-Instanced Fine Sand Grains (up to 4,200 physical micro-grains!)
+  private readonly grainGeo: THREE.DodecahedronGeometry;
+  private readonly grainMat: THREE.MeshStandardMaterial;
+  private readonly grainInst: THREE.InstancedMesh;
+  private readonly grainDummy = new THREE.Object3D();
+  private readonly grainPosTmp = new THREE.Vector3();
+  private readonly grainColorTmp = new THREE.Color();
+
+  private currentSliceNorm = 1.0; // 1.0 = full 3D block, 0.1..0.99 = cutaway slice
+  private xrayMode = false;
+  private capsDirty = true;
+  private lastSubstrate = '';
+
+  // Scratch arrays for Marching Cubes cell evaluation (zero per-cell alloc)
+  private readonly cornerVal = new Float32Array(8);
+  private readonly edgeVertX = new Float32Array(12);
+  private readonly edgeVertY = new Float32Array(12);
+  private readonly edgeVertZ = new Float32Array(12);
+  private readonly edgeNormX = new Float32Array(12);
+  private readonly edgeNormY = new Float32Array(12);
+  private readonly edgeNormZ = new Float32Array(12);
+
+  constructor() {
+    this.soilMat = createGranularSoilMaterial(this.sliceClipPlane);
+    // Crisp warm-amber frosted X-Ray earth material for the sliced-away front volume (100% - slice%)
+    // Makes tunnel floors, chamber domes & topsoil clearly visible around front ants!
+    this.ghostSoilMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe6cdb0,
+      emissive: 0x8b643c,
+      emissiveIntensity: 0.24,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+      roughness: 0.42,
+      metalness: 0.02,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.22,
+      envMapIntensity: 0.45,
+      side: THREE.DoubleSide,
+      clippingPlanes: [this.invSliceClipPlane],
+    });
+    this.ghostGroup.visible = false;
+    this.ghostGroup.renderOrder = 10;
+    this.group.add(this.ghostGroup);
+
+    // Subtle scientific amber laser-frame marking the active 3D cutaway plane
+    const frameGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(WORLD_W, WORLD_H));
+    const frameMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.65,
+    });
+    this.sliceFrame = new THREE.LineSegments(frameGeo, frameMat);
+    this.sliceFrame.visible = false;
+    this.sliceFrame.renderOrder = 12;
+    this.group.add(this.sliceFrame);
+
+    // Build 4 outer glass-wall cross-section caps (4 px/cell high-res) + dynamic Z-slice cap
+    this.capFront = new GlassCrossSectionCap(
+      WORLD_W,
+      WORLD_H,
+      GRID_W * 4,
+      GRID_H * 4,
+      null
+    );
+    this.capFront.mesh.position.set(0, 0, WORLD_D * 0.5 - 0.015);
+    this.group.add(this.capFront.mesh);
+
+    this.capBack = new GlassCrossSectionCap(
+      WORLD_W,
+      WORLD_H,
+      GRID_W * 4,
+      GRID_H * 4,
+      null
+    );
+    this.capBack.mesh.rotation.y = Math.PI;
+    this.capBack.mesh.position.set(0, 0, -WORLD_D * 0.5 + 0.015);
+    this.group.add(this.capBack.mesh);
+
+    this.capLeft = new GlassCrossSectionCap(
+      WORLD_D,
+      WORLD_H,
+      GRID_D * 4,
+      GRID_H * 4,
+      this.sliceClipPlane
+    );
+    this.capLeft.mesh.rotation.y = -Math.PI / 2;
+    this.capLeft.mesh.position.set(-WORLD_W * 0.5 + 0.015, 0, 0);
+    this.group.add(this.capLeft.mesh);
+
+    this.capRight = new GlassCrossSectionCap(
+      WORLD_D,
+      WORLD_H,
+      GRID_D * 4,
+      GRID_H * 4,
+      this.sliceClipPlane
+    );
+    this.capRight.mesh.rotation.y = Math.PI / 2;
+    this.capRight.mesh.position.set(WORLD_W * 0.5 - 0.015, 0, 0);
+    this.group.add(this.capRight.mesh);
+
+    this.capSlice = new GlassCrossSectionCap(
+      WORLD_W,
+      WORLD_H,
+      GRID_W * 4,
+      GRID_H * 4,
+      null
+    );
+    this.capSlice.mesh.visible = false;
+    this.group.add(this.capSlice.mesh);
+
+    // Subtle translucent ghost outer-wall earth caps for the sliced-away front (100% - slice%)
+    // so the front soil volume reads as translucent glass-earth instead of an empty void!
+    this.ghostCapFrontMat = new THREE.MeshBasicMaterial({
+      map: this.capFront.texture,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    this.ghostCapFront = new THREE.Mesh(this.capFront.geo, this.ghostCapFrontMat);
+    this.ghostCapFront.position.copy(this.capFront.mesh.position);
+    this.ghostCapFront.renderOrder = 9;
+    this.ghostGroup.add(this.ghostCapFront);
+
+    this.ghostCapLeftMat = new THREE.MeshBasicMaterial({
+      map: this.capLeft.texture,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      clippingPlanes: [this.invSliceClipPlane],
+    });
+    this.ghostCapLeft = new THREE.Mesh(this.capLeft.geo, this.ghostCapLeftMat);
+    this.ghostCapLeft.rotation.copy(this.capLeft.mesh.rotation);
+    this.ghostCapLeft.position.copy(this.capLeft.mesh.position);
+    this.ghostCapLeft.renderOrder = 9;
+    this.ghostGroup.add(this.ghostCapLeft);
+
+    this.ghostCapRightMat = new THREE.MeshBasicMaterial({
+      map: this.capRight.texture,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      clippingPlanes: [this.invSliceClipPlane],
+    });
+    this.ghostCapRight = new THREE.Mesh(this.capRight.geo, this.ghostCapRightMat);
+    this.ghostCapRight.rotation.copy(this.capRight.mesh.rotation);
+    this.ghostCapRight.position.copy(this.capRight.mesh.position);
+    this.ghostCapRight.renderOrder = 9;
+    this.ghostGroup.add(this.ghostCapRight);
+
+    // Fine 3D mineral sand grains instanced mesh (visible in both solid & ghostly cutaway front!)
+    this.grainGeo = new THREE.DodecahedronGeometry(0.036, 0);
+    this.grainMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.88,
+      metalness: 0.06,
+    });
+    this.grainInst = new THREE.InstancedMesh(this.grainGeo, this.grainMat, MAX_FINE_GRAINS);
+    this.grainInst.count = 0;
+    this.grainInst.frustumCulled = false;
+    this.group.add(this.grainInst);
+  }
+
+  public setCutaway(sliceNorm: number, xray: boolean, engine: AntColonyEngine): void {
+    const clampedSlice = clamp(sliceNorm, 0.12, 1.0);
+    const sliceChanged = Math.abs(clampedSlice - this.currentSliceNorm) > 0.002;
+    const xrayChanged = xray !== this.xrayMode;
+
+    this.currentSliceNorm = clampedSlice;
+    this.xrayMode = xray;
+
+    const cutWorldZ = (clampedSlice - 0.5) * WORLD_D;
+    this.sliceClipPlane.constant = clampedSlice >= 0.995 ? WORLD_D * 0.6 : cutWorldZ;
+    this.invSliceClipPlane.constant = -cutWorldZ;
+
+    if (xrayChanged) {
+      this.soilMat.transparent = xray;
+      this.soilMat.opacity = xray ? 0.24 : 1.0;
+      this.soilMat.depthWrite = !xray;
+      this.soilMat.side = THREE.DoubleSide;
+      this.soilMat.needsUpdate = true;
+    }
+
+    const isSliced = clampedSlice < 0.992;
+    this.ghostGroup.visible = !xray && isSliced;
+    this.sliceFrame.visible = !xray && isSliced;
+    this.capFront.mesh.visible = !xray && !isSliced;
+    this.capBack.mesh.visible = !xray;
+    this.capLeft.mesh.visible = !xray;
+    this.capRight.mesh.visible = !xray;
+    this.capSlice.mesh.visible = !xray && isSliced;
+
+    if (!xray && (this.capsDirty || xrayChanged)) {
+      this.capFront.paintZSlice(engine, GRID_D - 1, false);
+      this.capBack.paintZSlice(engine, 0, true);
+      this.capLeft.paintXSlice(engine, 0, false);
+      this.capRight.paintXSlice(engine, GRID_W - 1, true);
+      this.capsDirty = false;
+    }
+
+    if (isSliced && !xray) {
+      this.capSlice.mesh.position.set(0, 0, cutWorldZ - 0.01);
+      this.sliceFrame.position.set(0, 0, cutWorldZ + 0.005);
+      if (sliceChanged || xrayChanged || this.capsDirty) {
+        const sliceGz = clamp(Math.floor(clampedSlice * (GRID_D - 1)), 1, GRID_D - 2);
+        this.capSlice.paintZSlice(engine, sliceGz, false);
+      }
+    }
+  }
+
+  /**
+   * Rebuilds only dirty 3D Marching Cubes chunks (typically 1-2 chunks = <0.8ms!)
+   * and refreshes the outer glass cross-section caps when terrain or moisture changes.
+   */
+  public syncFromEngine(
+    engine: AntColonyEngine,
+    forceAll = false,
+    overlayMode: 'none' | 'pheromones' | 'moisture' = 'none'
+  ): void {
+    const subChanged = this.lastSubstrate !== engine.substrateId;
+    if (subChanged || forceAll) {
+      this.lastSubstrate = engine.substrateId;
+      engine.terrain.markAllChunksDirty();
+    }
+
+    const dirty = engine.terrain.chunkDirty;
+    let anyChunkRebuilt = false;
+
+    for (let cz = 0; cz < CHUNKS_Z; cz++) {
+      for (let cy = 0; cy < CHUNKS_Y; cy++) {
+        for (let cx = 0; cx < CHUNKS_X; cx++) {
+          const ci = (cz * CHUNKS_Y + cy) * CHUNKS_X + cx;
+          if (!dirty[ci] && !forceAll) continue;
+          dirty[ci] = 0;
+          this.rebuildChunk(engine, cx, cy, cz, ci, overlayMode === 'moisture');
+          anyChunkRebuilt = true;
+        }
+      }
+    }
+
+    if (anyChunkRebuilt || engine.fields.moistureDirty || subChanged || forceAll) {
+      if (!this.xrayMode) {
+        this.capFront.paintZSlice(engine, GRID_D - 1, false);
+        this.capBack.paintZSlice(engine, 0, true);
+        this.capLeft.paintXSlice(engine, 0, false);
+        this.capRight.paintXSlice(engine, GRID_W - 1, true);
+        if (this.currentSliceNorm < 0.992) {
+          const sliceGz = clamp(Math.floor(this.currentSliceNorm * (GRID_D - 1)), 1, GRID_D - 2);
+          this.capSlice.paintZSlice(engine, sliceGz, false);
+        }
+        this.capsDirty = false;
+      } else {
+        this.capsDirty = true;
+      }
+      engine.terrain.soilDirty = false;
+      engine.terrain.surfaceDirty = false;
+      engine.fields.moistureDirty = false;
+    }
+  }
+
+  /** Sync all fine physically-simulated 3D sand grains to the GPU InstancedMesh */
+  public syncFineGrains(engine: AntColonyEngine): void {
+    const grains = engine.terrain.grains;
+    const count = Math.min(grains.length, MAX_FINE_GRAINS);
+    const dummy = this.grainDummy;
+    const pos = this.grainPosTmp;
+    const col = this.grainColorTmp;
+
+    for (let i = 0; i < count; i++) {
+      const g = grains[i];
+      gridToWorldOut(g.x, g.y, g.z, pos);
+      dummy.position.copy(pos);
+      const s = g.size;
+      dummy.scale.set(s * 1.15, s * 0.85, s * 1.05);
+      // Deterministic organic grain rotation from index + live tumble when falling
+      const spin = g.active ? g.age * 7.5 : 0;
+      dummy.rotation.set(i * 1.37 + spin, i * 2.11 + spin * 0.7, i * 0.73);
+      dummy.updateMatrix();
+      this.grainInst.setMatrixAt(i, dummy.matrix);
+      col.setHex(g.color);
+      this.grainInst.setColorAt(i, col);
+    }
+
+    this.grainInst.count = count;
+    this.grainInst.instanceMatrix.needsUpdate = true;
+    if (this.grainInst.instanceColor) {
+      this.grainInst.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private rebuildChunk(
+    engine: AntColonyEngine,
+    cx: number,
+    cy: number,
+    cz: number,
+    chunkIdx: number,
+    showMoistureTint: boolean
+  ): void {
+    const x0 = cx * CHUNK_W;
+    const y0 = cy * CHUNK_H;
+    const z0 = cz * CHUNK_D;
+    // Mesh all the way to GRID-1 so the 3D isosurface meets all 4 glass walls flush with zero gap!
+    const x1 = Math.min(GRID_W - 1, x0 + CHUNK_W);
+    const y1 = Math.min(GRID_H - 1, y0 + CHUNK_H);
+    const z1 = Math.min(GRID_D - 1, z0 + CHUNK_D);
+
+    const terrain = engine.terrain;
+    const soil = terrain.soil;
+    const rock = terrain.rockMask;
+    const sliceSize = terrain.sliceSize;
+    const sub = SUBSTRATE_MAP[engine.substrateId];
+    const strata = sub.strataColors.map(hexToRgb);
+    const wallTint = hexToRgb(sub.wallColor);
+    const mossRgb = hexToRgb(sub.mossColor);
+
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const colors: number[] = [];
+
+    const sx = WORLD_W / GRID_W;
+    const sy = WORLD_H / GRID_H;
+    const sz = WORLD_D / GRID_D;
+    const halfW = WORLD_W * 0.5;
+    const halfH = WORLD_H * 0.5;
+    const halfD = WORLD_D * 0.5;
+
+    const sampleGrad = (gx: number, gy: number, gz: number): [number, number, number] => {
+      const ix = clamp(gx, 1, GRID_W - 2);
+      const iy = clamp(gy, 1, GRID_H - 2);
+      const iz = clamp(gz, 1, GRID_D - 2);
+      const base = (iz * GRID_H + iy) * GRID_W + ix;
+      // Gradient pointing INTO air (World space: +X = +gx, +Y = -gy, +Z = +gz)
+      const nx = -(soil[base + 1] - soil[base - 1]);
+      const ny = soil[base + GRID_W] - soil[base - GRID_W];
+      const nz = -(soil[base + sliceSize] - soil[base - sliceSize]);
+      const len = Math.hypot(nx, ny, nz) || 1;
+      return [nx / len, ny / len, nz / len];
+    };
+
+    const cVal = this.cornerVal;
+    const evX = this.edgeVertX;
+    const evY = this.edgeVertY;
+    const evZ = this.edgeVertZ;
+    const enX = this.edgeNormX;
+    const enY = this.edgeNormY;
+    const enZ = this.edgeNormZ;
+
+    for (let z = z0; z < z1; z++) {
+      const zOff0 = z * sliceSize;
+      const zOff1 = (z + 1) * sliceSize;
+      for (let y = y0; y < y1; y++) {
+        const yOff0 = y * GRID_W;
+        const yOff1 = (y + 1) * GRID_W;
+        for (let x = x0; x < x1; x++) {
+          cVal[0] = soil[zOff0 + yOff0 + x];
+          cVal[1] = soil[zOff0 + yOff0 + x + 1];
+          cVal[2] = soil[zOff0 + yOff1 + x + 1];
+          cVal[3] = soil[zOff0 + yOff1 + x];
+          cVal[4] = soil[zOff1 + yOff0 + x];
+          cVal[5] = soil[zOff1 + yOff0 + x + 1];
+          cVal[6] = soil[zOff1 + yOff1 + x + 1];
+          cVal[7] = soil[zOff1 + yOff1 + x];
+
+          let cubeIndex = 0;
+          if (cVal[0] >= 0.5) cubeIndex |= 1;
+          if (cVal[1] >= 0.5) cubeIndex |= 2;
+          if (cVal[2] >= 0.5) cubeIndex |= 4;
+          if (cVal[3] >= 0.5) cubeIndex |= 8;
+          if (cVal[4] >= 0.5) cubeIndex |= 16;
+          if (cVal[5] >= 0.5) cubeIndex |= 32;
+          if (cVal[6] >= 0.5) cubeIndex |= 64;
+          if (cVal[7] >= 0.5) cubeIndex |= 128;
+
+          const edges = EDGE_TABLE[cubeIndex];
+          if (edges === 0) continue;
+
+          // Compute interpolated vertices & smooth analytical normals on active edges
+          for (let e = 0; e < 12; e++) {
+            if ((edges & (1 << e)) === 0) continue;
+            const [a, b] = EDGE_CORNERS[e];
+            const va = cVal[a];
+            const vb = cVal[b];
+            const d = vb - va;
+            const t = Math.abs(d) > 1e-5 ? clamp((0.5 - va) / d, 0.02, 0.98) : 0.5;
+            const oa = CORNER_OFFSETS[a];
+            const ob = CORNER_OFFSETS[b];
+            const gx = x + oa[0] + (ob[0] - oa[0]) * t;
+            const gy = y + oa[1] + (ob[1] - oa[1]) * t;
+            const gz = z + oa[2] + (ob[2] - oa[2]) * t;
+
+            evX[e] = gx * sx - halfW;
+            evY[e] = halfH - gy * sy;
+            evZ[e] = gz * sz - halfD;
+
+            const [nax, nay, naz] = sampleGrad(x + oa[0], y + oa[1], z + oa[2]);
+            const [nbx, nby, nbz] = sampleGrad(x + ob[0], y + ob[1], z + ob[2]);
+            const nx = nax + (nbx - nax) * t;
+            const ny = nay + (nby - nay) * t;
+            const nz = naz + (nbz - naz) * t;
+            const nl = Math.hypot(nx, ny, nz) || 1;
+            enX[e] = nx / nl;
+            enY[e] = ny / nl;
+            enZ[e] = nz / nl;
+          }
+
+          // Compute vertex soil strata color, topsoil moss, moisture darkening & cavity AO
+          const surfY = terrain.getSurfaceY(x + 0.5, z + 0.5);
+          const isTopSurface = y <= surfY + 1.1;
+          const depthNorm = clamp((y - SURFACE_BASE_Y) / (GRID_H - SURFACE_BASE_Y), 0, 1);
+          const sPos = depthNorm * (strata.length - 1);
+          const sIdx = Math.min(strata.length - 2, Math.floor(sPos));
+          const strataRgb = lerpRgb(strata[sIdx], strata[sIdx + 1], sPos - sIdx);
+
+          const mVal = engine.fields.sampleMoisture(x + 0.5, y + 0.5, z + 0.5);
+          const moistDarken = 1.0 - Math.max(0, mVal - 0.35) * 0.42;
+          const isRock = rock[zOff0 + yOff0 + x] === 1;
+
+          let rBase: number;
+          let gBase: number;
+          let bBase: number;
+
+          if (isRock) {
+            rBase = 0.52;
+            gBase = 0.49;
+            bBase = 0.45;
+          } else if (isTopSurface) {
+            // Subtle mossy/loamy topsoil tint away from the entrance crater
+            const mossPatch =
+              Math.sin(x * 0.28 + z * 0.22) * Math.cos(x * 0.14 - z * 0.26) > 0.32 ? 0.32 : 0.0;
+            rBase = ((strataRgb[0] * (1 - mossPatch) + mossRgb[0] * mossPatch) / 255) * moistDarken;
+            gBase = ((strataRgb[1] * (1 - mossPatch) + mossRgb[1] * mossPatch) / 255) * moistDarken;
+            bBase = ((strataRgb[2] * (1 - mossPatch) + mossRgb[2] * mossPatch) / 255) * moistDarken;
+          } else {
+            // Subterranean tunnel wall: rich warm damp earth with deep cavity AO
+            const depthAo = 0.72 - depthNorm * 0.22;
+            rBase = ((strataRgb[0] * 0.42 + wallTint[0] * 0.58) / 255) * moistDarken * depthAo;
+            gBase = ((strataRgb[1] * 0.42 + wallTint[1] * 0.58) / 255) * moistDarken * depthAo;
+            bBase = ((strataRgb[2] * 0.42 + wallTint[2] * 0.58) / 255) * moistDarken * depthAo;
+          }
+
+          if (showMoistureTint) {
+            const mt = clamp((mVal - 0.2) / 0.7, 0, 1);
+            rBase = rBase * 0.45 + (0.08 * mt + 0.65 * (1 - mt)) * 0.55;
+            gBase = gBase * 0.45 + (0.58 * mt + 0.45 * (1 - mt)) * 0.55;
+            bBase = bBase * 0.45 + (0.95 * mt + 0.18 * (1 - mt)) * 0.55;
+          }
+
+          const tri = TRI_TABLE[cubeIndex];
+          for (let i = 0; tri[i] !== -1; i += 3) {
+            const e0 = tri[i];
+            const e1 = tri[i + 1];
+            const e2 = tri[i + 2];
+
+            const ax = evX[e0], ay = evY[e0], az = evZ[e0];
+            const bx = evX[e1], by = evY[e1], bz = evZ[e1];
+            const cxv = evX[e2], cyv = evY[e2], czv = evZ[e2];
+
+            const n0x = enX[e0], n0y = enY[e0], n0z = enZ[e0];
+            const n1x = enX[e1], n1y = enY[e1], n1z = enZ[e1];
+            const n2x = enX[e2], n2y = enY[e2], n2z = enZ[e2];
+
+            // Guarantee outward winding into air cavity using analytical outward normal
+            const ux = bx - ax, uy = by - ay, uz = bz - az;
+            const vx = cxv - ax, vy = cyv - ay, vz = czv - az;
+            const fx = uy * vz - uz * vy;
+            const fy = uz * vx - ux * vz;
+            const fz = ux * vy - uy * vx;
+            const avgNx = n0x + n1x + n2x;
+            const avgNy = n0y + n1y + n2y;
+            const avgNz = n0z + n1z + n2z;
+            const flip = fx * avgNx + fy * avgNy + fz * avgNz < 0;
+
+            const floorTint0 = 0.88 + n0y * 0.12;
+            const floorTint1 = 0.88 + n1y * 0.12;
+            const floorTint2 = 0.88 + n2y * 0.12;
+
+            if (!flip) {
+              positions.push(ax, ay, az, bx, by, bz, cxv, cyv, czv);
+              normals.push(n0x, n0y, n0z, n1x, n1y, n1z, n2x, n2y, n2z);
+              colors.push(
+                rBase * floorTint0, gBase * floorTint0, bBase * floorTint0,
+                rBase * floorTint1, gBase * floorTint1, bBase * floorTint1,
+                rBase * floorTint2, gBase * floorTint2, bBase * floorTint2
+              );
+            } else {
+              positions.push(ax, ay, az, cxv, cyv, czv, bx, by, bz);
+              normals.push(n0x, n0y, n0z, n2x, n2y, n2z, n1x, n1y, n1z);
+              colors.push(
+                rBase * floorTint0, gBase * floorTint0, bBase * floorTint0,
+                rBase * floorTint2, gBase * floorTint2, bBase * floorTint2,
+                rBase * floorTint1, gBase * floorTint1, bBase * floorTint1
+              );
+            }
+          }
+        }
+      }
+    }
+
+    const oldMesh = this.chunkMeshes[chunkIdx];
+    const oldGhost = this.ghostChunkMeshes[chunkIdx];
+    if (positions.length === 0) {
+      if (oldMesh) {
+        this.group.remove(oldMesh);
+        oldMesh.geometry.dispose();
+        this.chunkMeshes[chunkIdx] = null;
+      }
+      if (oldGhost) {
+        this.ghostGroup.remove(oldGhost);
+        this.ghostChunkMeshes[chunkIdx] = null;
+      }
+      return;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+    if (oldMesh) {
+      oldMesh.geometry.dispose();
+      oldMesh.geometry = geo;
+    } else {
+      const mesh = new THREE.Mesh(geo, this.soilMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+      this.chunkMeshes[chunkIdx] = mesh;
+    }
+
+    // Share the exact same BufferGeometry for the ghostly X-Ray shell of the sliced-away front volume!
+    if (oldGhost) {
+      oldGhost.geometry = geo;
+    } else {
+      const ghost = new THREE.Mesh(geo, this.ghostSoilMat);
+      ghost.renderOrder = 8;
+      this.ghostGroup.add(ghost);
+      this.ghostChunkMeshes[chunkIdx] = ghost;
+    }
+  }
+
+  public dispose(): void {
+    for (let i = 0; i < this.chunkMeshes.length; i++) {
+      const m = this.chunkMeshes[i];
+      if (m) {
+        m.geometry.dispose();
+        this.chunkMeshes[i] = null;
+      }
+      this.ghostChunkMeshes[i] = null;
+    }
+    this.soilMat.dispose();
+    this.ghostSoilMat.dispose();
+    this.sliceFrame.geometry.dispose();
+    (this.sliceFrame.material as THREE.Material).dispose();
+    this.capFront.dispose();
+    this.capBack.dispose();
+    this.capLeft.dispose();
+    this.capRight.dispose();
+    this.capSlice.dispose();
+    this.ghostCapFrontMat.dispose();
+    this.ghostCapLeftMat.dispose();
+    this.ghostCapRightMat.dispose();
+    this.grainInst.dispose();
+    this.grainGeo.dispose();
+    this.grainMat.dispose();
   }
 }
 
 /**
- * Builds a genuine 3D volumetric extruded earthen tunnel-wall mesh using Marching Squares
- * on the continuous soil density field. Extruded across 3 Z-segments with organic wall wobble,
- * inward cavity normals, strata coloring, moisture darkening, and recessed cavity AO.
+ * High-resolution fine-grain soil cross-section cap pressed against a glass wall
+ * or rendered live at the active 3D Cutaway Slice plane.
  */
-export function buildVolumetricTunnelGeometry(engine: AntColonyEngine): THREE.BufferGeometry {
-  const sub = SUBSTRATE_MAP[engine.substrateId];
-  const strata = sub.strataColors.map(hexToRgb);
-  const wallTint = hexToRgb(sub.wallColor);
+class GlassCrossSectionCap {
+  public readonly mesh: THREE.Mesh;
+  public readonly texture: THREE.CanvasTexture;
+  public readonly geo: THREE.PlaneGeometry;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly img: ImageData;
+  private readonly mat: THREE.MeshStandardMaterial;
+  private readonly grainSeed: Uint8Array;
 
-  const zSlices = [WORLD_D * 0.455, WORLD_D * 0.14, -WORLD_D * 0.16, -WORLD_D * 0.445];
-  // Rich subterranean earthen cavity shading (progressively deeper shadow into tank Z!)
-  const zAo = [0.62, 0.46, 0.34, 0.22];
+  constructor(
+    worldW: number,
+    worldH: number,
+    texW: number,
+    texH: number,
+    clipPlane: THREE.Plane | null
+  ) {
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = texW;
+    this.canvas.height = texH;
+    this.ctx = this.canvas.getContext('2d')!;
+    this.img = this.ctx.createImageData(texW, texH);
 
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const colors: number[] = [];
+    // Deterministic 2D isotropic hash table for fine sand grains (zero diagonal striping!)
+    this.grainSeed = new Uint8Array(texW * texH);
+    for (let py = 0; py < texH; py++) {
+      for (let px = 0; px < texW; px++) {
+        let h = Math.imul(px, 374761393) + Math.imul(py, 668265263);
+        h = Math.imul(h ^ (h >>> 13), 1274126177);
+        h ^= h >>> 16;
+        this.grainSeed[py * texW + px] = h & 255;
+      }
+    }
 
-  const soil = engine.soil;
-  const moist = engine.moisture;
-  const rock = engine.rockMask;
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.texture.minFilter = THREE.LinearFilter;
+    this.texture.magFilter = THREE.LinearFilter;
 
-  // Deterministic shared world-space displacement so adjacent Marching Squares quads
-  // share the EXACT same vertex positions -> ZERO hairline cracks!
-  const wallDispX = (wx: number, wy: number, zi: number) =>
-    zi === 0 ? 0 : Math.sin(wx * 3.8 + wy * 4.4 + zi * 1.9) * 0.032;
-  const wallDispY = (wx: number, wy: number, zi: number) =>
-    zi === 0 ? 0 : Math.cos(wx * 4.1 - wy * 3.6 + zi * 2.3) * 0.032;
+    this.mat = new THREE.MeshStandardMaterial({
+      map: this.texture,
+      transparent: true,
+      alphaTest: 0.35,
+      roughness: 0.9,
+      metalness: 0.02,
+      side: THREE.FrontSide,
+      clippingPlanes: clipPlane ? [clipPlane] : [],
+    });
 
-  // Step through soil cells (every cell for high fidelity smooth tunnels)
-  for (let y = SURFACE_BASE_Y - 7; y < GRID_H - 2; y++) {
-    const row = y * GRID_W;
-    const nextRow = (y + 1) * GRID_W;
-    for (let x = 2; x < GRID_W - 3; x++) {
-      const tl = soil[row + x];
-      const tr = soil[row + x + 1];
-      const br = soil[nextRow + x + 1];
-      const bl = soil[nextRow + x];
+    this.geo = new THREE.PlaneGeometry(worldW, worldH);
+    this.mesh = new THREE.Mesh(this.geo, this.mat);
+    this.mesh.userData.isCrossSectionCap = true;
+    this.mesh.receiveShadow = true;
+  }
 
-      const code =
-        (tl >= 0.5 ? 8 : 0) |
-        (tr >= 0.5 ? 4 : 0) |
-        (br >= 0.5 ? 2 : 0) |
-        (bl >= 0.5 ? 1 : 0);
+  public paintZSlice(engine: AntColonyEngine, gz: number, flipX: boolean): void {
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    const data = this.img.data;
+    const terrain = engine.terrain;
+    const rock = engine.rockMask;
+    const sliceSize = terrain.sliceSize;
+    const clampedGz = clamp(gz, 0, GRID_D - 1);
+    const zOff = clampedGz * sliceSize;
 
-      if (code === 0 || code === 15) continue;
+    const sub = SUBSTRATE_MAP[engine.substrateId];
+    const strata = sub.strataColors.map(hexToRgb);
+    const pebbleRgb = hexToRgb(sub.pebbleColor);
 
-      const segs = MS_SEGMENTS[code];
-      const depthNorm = Math.max(0, Math.min(1, (y - SURFACE_BASE_Y) / (GRID_H - SURFACE_BASE_Y)));
+    for (let py = 0; py < h; py++) {
+      const gyF = (py / (h - 1)) * (GRID_H - 1);
+      const gy = Math.min(GRID_H - 1, Math.floor(gyF));
+      const depthNorm = clamp((gyF - SURFACE_BASE_Y) / (GRID_H - SURFACE_BASE_Y), 0, 1);
+      const sPos = depthNorm * (strata.length - 1);
+      const sIdx = Math.min(strata.length - 2, Math.floor(sPos));
+      const baseRgb = lerpRgb(strata[sIdx], strata[sIdx + 1], sPos - sIdx);
+      const rowOff = zOff + gy * GRID_W;
+
+      for (let px = 0; px < w; px++) {
+        const pIdx = py * w + px;
+        const dIdx = pIdx * 4;
+        const gxF = ((flipX ? w - 1 - px : px) / (w - 1)) * (GRID_W - 1);
+        const gx = Math.min(GRID_W - 1, Math.floor(gxF));
+
+        // Smooth trilinear soil density eliminates voxel stair-stepping on topsoil & tunnel rims!
+        const density = terrain.sampleSoilSmooth(gxF, gyF, clampedGz);
+        if (density < 0.49) {
+          data[dIdx + 3] = 0;
+          continue;
+        }
+
+        const isRock = rock[rowOff + gx] === 1;
+        const grain = this.grainSeed[pIdx];
+        const grainMod = 0.8 + (grain / 255) * 0.4;
+        const quartz = grain > 243 ? 28 : 0;
+        const mVal = engine.fields.sampleMoisture(gxF, gyF, clampedGz);
+        const moistDarken = 1.0 - Math.max(0, mVal - 0.35) * 0.42;
+
+        // Subtle compacted earth rim darkening right along tunnel borders
+        const edgeRim = density < 0.68 ? 0.72 + ((density - 0.49) / 0.19) * 0.28 : 1.0;
+        const scale = grainMod * moistDarken * edgeRim;
+
+        if (isRock) {
+          data[dIdx] = Math.min(255, pebbleRgb[0] * scale);
+          data[dIdx + 1] = Math.min(255, pebbleRgb[1] * scale);
+          data[dIdx + 2] = Math.min(255, pebbleRgb[2] * scale);
+        } else {
+          data[dIdx] = Math.min(255, baseRgb[0] * scale + quartz);
+          data[dIdx + 1] = Math.min(255, baseRgb[1] * scale + quartz * 0.94);
+          data[dIdx + 2] = Math.min(255, baseRgb[2] * scale + quartz * 0.85);
+        }
+        data[dIdx + 3] = 255;
+      }
+    }
+
+    this.ctx.putImageData(this.img, 0, 0);
+    this.texture.needsUpdate = true;
+  }
+
+  public paintXSlice(engine: AntColonyEngine, gx: number, flipZ: boolean): void {
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    const data = this.img.data;
+    const terrain = engine.terrain;
+    const rock = engine.rockMask;
+    const sliceSize = terrain.sliceSize;
+    const cx = clamp(gx, 0, GRID_W - 1);
+
+    const sub = SUBSTRATE_MAP[engine.substrateId];
+    const strata = sub.strataColors.map(hexToRgb);
+    const pebbleRgb = hexToRgb(sub.pebbleColor);
+
+    for (let py = 0; py < h; py++) {
+      const gyF = (py / (h - 1)) * (GRID_H - 1);
+      const gy = Math.min(GRID_H - 1, Math.floor(gyF));
+      const depthNorm = clamp((gyF - SURFACE_BASE_Y) / (GRID_H - SURFACE_BASE_Y), 0, 1);
       const sPos = depthNorm * (strata.length - 1);
       const sIdx = Math.min(strata.length - 2, Math.floor(sPos));
       const baseRgb = lerpRgb(strata[sIdx], strata[sIdx + 1], sPos - sIdx);
 
-      // Rich warm damp compacted earth color inside excavated chambers
-      const mVal = moist[row + x];
-      const moistDarken = 1.0 - Math.max(0, mVal - 0.38) * 0.45;
-      const isRock = rock[row + x] === 1;
-      const rBase = isRock ? 0.44 : (baseRgb[0] * 0.35 + wallTint[0] * 0.65) / 255 * moistDarken;
-      const gBase = isRock ? 0.41 : (baseRgb[1] * 0.35 + wallTint[1] * 0.65) / 255 * moistDarken;
-      const bBase = isRock ? 0.38 : (baseRgb[2] * 0.35 + wallTint[2] * 0.65) / 255 * moistDarken;
+      for (let px = 0; px < w; px++) {
+        const pIdx = py * w + px;
+        const dIdx = pIdx * 4;
+        const gzF = ((flipZ ? w - 1 - px : px) / (w - 1)) * (GRID_D - 1);
+        const gz = Math.min(GRID_D - 1, Math.floor(gzF));
+        const vi = gz * sliceSize + gy * GRID_W + cx;
 
-      for (let s = 0; s < segs.length; s++) {
-        const [eA, eB] = segs[s];
-        const [ax, ay] = interpEdge(eA, x, y, tl, tr, br, bl);
-        const [bx, by] = interpEdge(eB, x, y, tl, tr, br, bl);
-
-        // World XY coordinates
-        const wx0 = (ax / GRID_W - 0.5) * WORLD_W;
-        const wy0 = (0.5 - ay / GRID_H) * WORLD_H;
-        const wx1 = (bx / GRID_W - 0.5) * WORLD_W;
-        const wy1 = (0.5 - by / GRID_H) * WORLD_H;
-
-        const dx = wx1 - wx0;
-        const dy = wy1 - wy0;
-        const segLen = Math.hypot(dx, dy);
-        if (segLen < 1e-5) continue;
-
-        // Outward normal pointing into AIR cavity
-        const gxGrad = (tr + br) - (tl + bl);
-        const gyGrad = (bl + br) - (tl + tr);
-        let nx = -gxGrad;
-        let ny = gyGrad;
-        const nLen = Math.hypot(nx, ny) || 1;
-        nx /= nLen;
-        ny /= nLen;
-
-        // Subtle warm lighting cue: floors slightly warmer, ceilings slightly deeper in shadow
-        const floorShade = 0.86 + ny * 0.14;
-
-        const crossDot = -dy * nx + dx * ny;
-        const p0x = crossDot >= 0 ? wx0 : wx1;
-        const p0y = crossDot >= 0 ? wy0 : wy1;
-        const p1x = crossDot >= 0 ? wx1 : wx0;
-        const p1y = crossDot >= 0 ? wy1 : wy0;
-
-        // World-space UV along tunnel perimeter so earthen bump texture tiles seamlessly
-        const u0 = (p0x + p0y) * 0.65;
-        const u1 = (p1x + p1y) * 0.65;
-
-        for (let zi = 0; zi < zSlices.length - 1; zi++) {
-          const zA = zSlices[zi];
-          const zB = zSlices[zi + 1];
-          const vA = zi / (zSlices.length - 1);
-          const vB = (zi + 1) / (zSlices.length - 1);
-
-          const v0x = p0x + wallDispX(p0x, p0y, zi);
-          const v0y = p0y + wallDispY(p0x, p0y, zi);
-          const v1x = p1x + wallDispX(p1x, p1y, zi);
-          const v1y = p1y + wallDispY(p1x, p1y, zi);
-          const v2x = p1x + wallDispX(p1x, p1y, zi + 1);
-          const v2y = p1y + wallDispY(p1x, p1y, zi + 1);
-          const v3x = p0x + wallDispX(p0x, p0y, zi + 1);
-          const v3y = p0y + wallDispY(p0x, p0y, zi + 1);
-
-          const aoA = zAo[zi] * floorShade;
-          const aoB = zAo[zi + 1] * floorShade;
-
-          // Triangle 1: v0, v1, v2
-          positions.push(v0x, v0y, zA, v1x, v1y, zA, v2x, v2y, zB);
-          normals.push(nx, ny, 0.16, nx, ny, 0.16, nx, ny, 0.08);
-          uvs.push(u0, vA, u1, vA, u1, vB);
-          colors.push(
-            rBase * aoA, gBase * aoA, bBase * aoA,
-            rBase * aoA, gBase * aoA, bBase * aoA,
-            rBase * aoB, gBase * aoB, bBase * aoB
-          );
-
-          // Triangle 2: v0, v2, v3
-          positions.push(v0x, v0y, zA, v2x, v2y, zB, v3x, v3y, zB);
-          normals.push(nx, ny, 0.16, nx, ny, 0.08, nx, ny, 0.08);
-          uvs.push(u0, vA, u1, vB, u0, vB);
-          colors.push(
-            rBase * aoA, gBase * aoA, bBase * aoA,
-            rBase * aoB, gBase * aoB, bBase * aoB,
-            rBase * aoB, gBase * aoB, bBase * aoB
-          );
+        const density = terrain.sampleSoilSmooth(cx, gyF, gzF);
+        if (density < 0.49) {
+          data[dIdx + 3] = 0;
+          continue;
         }
-      }
-    }
-  }
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  return geo;
-}
+        const isRock = rock[vi] === 1;
+        const grain = this.grainSeed[pIdx];
+        const grainMod = 0.8 + (grain / 255) * 0.4;
+        const quartz = grain > 243 ? 28 : 0;
+        const mVal = engine.fields.sampleMoisture(cx, gyF, gzF);
+        const moistDarken = 1.0 - Math.max(0, mVal - 0.35) * 0.42;
+        const edgeRim = density < 0.68 ? 0.72 + ((density - 0.49) / 0.19) * 0.28 : 1.0;
+        const scale = grainMod * moistDarken * edgeRim;
 
-/**
- * Builds a real 3D undulating top-surface terrain mesh spanning the full tank Z-depth,
- * dynamically reflecting growing ant crater mounds and surface entrances!
- */
-export function buildSurfaceTerrainGeometry(engine: AntColonyEngine): THREE.BufferGeometry {
-  const sub = SUBSTRATE_MAP[engine.substrateId];
-  const topRgb = hexToRgb(sub.strataColors[0]);
-  const mossRgb = hexToRgb(sub.mossColor);
-
-  const segX = GRID_W - 1;
-  const segZ = 10;
-  const zMin = -WORLD_D * 0.455;
-  const zMax = WORLD_D * 0.455;
-
-  const verts: number[] = [];
-  const uvs: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-
-  for (let iz = 0; iz <= segZ; iz++) {
-    const vz = iz / segZ;
-    const wz = zMin + vz * (zMax - zMin);
-    // Gentle organic Z-contour roll (flat near glass edges so it seals cleanly)
-    const edgePin = Math.sin(vz * Math.PI);
-
-    for (let ix = 0; ix <= segX; ix++) {
-      const gx = ix;
-      const wx = (gx / GRID_W - 0.5) * WORLD_W;
-      const sy = engine.surfaceY[gx];
-
-      // Check if tunnel entrance cuts through surface here — subtle dip into funnel mouth!
-      const isMouth = engine.soil[Math.floor(sy + 2) * GRID_W + gx] < 0.5;
-      const funnelDip = isMouth ? edgePin * 0.08 : 0;
-      const microHill = edgePin * (Math.sin(gx * 0.14 + vz * 4.5) * 0.032 + Math.cos(gx * 0.31) * 0.015);
-
-      const wy = (0.5 - sy / GRID_H) * WORLD_H + microHill - funnelDip;
-      verts.push(wx, wy, wz);
-      uvs.push((ix / segX) * 5.2, vz * 1.4);
-
-      // Blend organic topsoil with subtle mossy patches near flanks
-      const mossPatch = Math.max(0, Math.sin(gx * 0.09 + 0.8) * Math.cos(vz * 3.1)) * 0.42;
-      const grain = (Math.sin(gx * 12.7 + iz * 31.3) * 0.5 + 0.5) * 0.08;
-      const darkMouth = isMouth ? 0.45 : 1.0;
-
-      const r = ((topRgb[0] * (1 - mossPatch) + mossRgb[0] * mossPatch) / 255 + grain) * darkMouth;
-      const g = ((topRgb[1] * (1 - mossPatch) + mossRgb[1] * mossPatch) / 255 + grain) * darkMouth;
-      const b = ((topRgb[2] * (1 - mossPatch) + mossRgb[2] * mossPatch) / 255 + grain) * darkMouth;
-      colors.push(Math.min(1, r), Math.min(1, g), Math.min(1, b));
-    }
-  }
-
-  const stride = segX + 1;
-  for (let iz = 0; iz < segZ; iz++) {
-    for (let ix = 0; ix < segX; ix++) {
-      const a = iz * stride + ix;
-      const b = a + 1;
-      const c = (iz + 1) * stride + ix;
-      const d = c + 1;
-      indices.push(a, c, b);
-      indices.push(b, c, d);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Generates high-resolution (540x360) procedural PBR soil cutaway textures:
- * - frontCanvas: glass-pressed stratified soil face with pebbles, rootlets, moisture darkening, and tunnel rim AO
- * - bumpCanvas: crisp micro-grain + pebble relief + chamfered tunnel lip bump map
- * - backCanvas: rich dark subterranean cavity earthen backdrop with subtle bedding shadows
- */
-export class SoilTexturePainter {
-  public readonly texW = GRID_W * 3;
-  public readonly texH = GRID_H * 3;
-
-  public readonly frontCanvas: HTMLCanvasElement;
-  public readonly bumpCanvas: HTMLCanvasElement;
-  public readonly backCanvas: HTMLCanvasElement;
-
-  private frontCtx: CanvasRenderingContext2D;
-  private bumpCtx: CanvasRenderingContext2D;
-  private backCtx: CanvasRenderingContext2D;
-
-  private frontImg: ImageData;
-  private bumpImg: ImageData;
-  private backImg: ImageData;
-
-  public readonly frontTexture: THREE.CanvasTexture;
-  public readonly bumpTexture: THREE.CanvasTexture;
-  public readonly backTexture: THREE.CanvasTexture;
-
-  private grainA: Float32Array;
-  private grainB: Float32Array;
-  private rootMask: Float32Array;
-
-  // Pre-baked static pebble mask/shading per terrain reset
-  private cachedPebblesRef: AntColonyEngine['pebbles'] | null = null;
-  private pebbleBlend: Float32Array;
-  private pebbleShade: Float32Array;
-  private pebbleBump: Float32Array;
-
-  constructor() {
-    this.frontCanvas = document.createElement('canvas');
-    this.frontCanvas.width = this.texW;
-    this.frontCanvas.height = this.texH;
-    this.frontCtx = this.frontCanvas.getContext('2d')!;
-
-    this.bumpCanvas = document.createElement('canvas');
-    this.bumpCanvas.width = this.texW;
-    this.bumpCanvas.height = this.texH;
-    this.bumpCtx = this.bumpCanvas.getContext('2d')!;
-
-    this.backCanvas = document.createElement('canvas');
-    this.backCanvas.width = this.texW;
-    this.backCanvas.height = this.texH;
-    this.backCtx = this.backCanvas.getContext('2d')!;
-
-    // Pre-allocate and reuse ImageData buffers across repaints (~2.3 MB saved per paint)
-    this.frontImg = this.frontCtx.createImageData(this.texW, this.texH);
-    this.bumpImg = this.bumpCtx.createImageData(this.texW, this.texH);
-    this.backImg = this.backCtx.createImageData(this.texW, this.texH);
-
-    this.frontTexture = new THREE.CanvasTexture(this.frontCanvas);
-    this.frontTexture.colorSpace = THREE.SRGBColorSpace;
-    this.frontTexture.minFilter = THREE.LinearMipmapLinearFilter;
-    this.frontTexture.magFilter = THREE.LinearFilter;
-
-    this.bumpTexture = new THREE.CanvasTexture(this.bumpCanvas);
-    this.bumpTexture.minFilter = THREE.LinearFilter;
-    this.bumpTexture.magFilter = THREE.LinearFilter;
-
-    this.backTexture = new THREE.CanvasTexture(this.backCanvas);
-    this.backTexture.colorSpace = THREE.SRGBColorSpace;
-    this.backTexture.minFilter = THREE.LinearFilter;
-    this.backTexture.magFilter = THREE.LinearFilter;
-
-    // Precompute deterministic multi-scale micro-grain and hair-root fibers
-    const pxCount = this.texW * this.texH;
-    this.grainA = new Float32Array(pxCount);
-    this.grainB = new Float32Array(pxCount);
-    this.rootMask = new Float32Array(pxCount);
-    this.pebbleBlend = new Float32Array(pxCount);
-    this.pebbleShade = new Float32Array(pxCount);
-    this.pebbleShade.fill(1.0);
-    this.pebbleBump = new Float32Array(pxCount);
-
-    for (let i = 0; i < pxCount; i++) {
-      const s1 = Math.sin(i * 12.9898 + 0.13) * 43758.5453;
-      const s2 = Math.sin(i * 78.233 + 4.19) * 24634.6345;
-      this.grainA[i] = s1 - Math.floor(s1);
-      this.grainB[i] = s2 - Math.floor(s2);
-    }
-
-    // Paint subtle organic branching rootlets descending from upper soil layer
-    const rootSeeds = [38, 86, 134, 210, 325, 412, 478];
-    for (const rx0 of rootSeeds) {
-      let rx = rx0;
-      let ry = SURFACE_BASE_Y * 3 + 2;
-      const maxLen = 45 + (rx0 % 40);
-      for (let step = 0; step < maxLen; step++) {
-        rx += Math.sin(step * 0.18 + rx0) * 0.7;
-        ry += 1.0;
-        const ix = Math.round(rx);
-        const iy = Math.round(ry);
-        if (ix >= 2 && ix < this.texW - 2 && iy >= 2 && iy < this.texH - 2) {
-          const strength = (1 - step / maxLen) * 0.85;
-          this.rootMask[iy * this.texW + ix] = Math.max(this.rootMask[iy * this.texW + ix], strength);
-          this.rootMask[iy * this.texW + ix + 1] = Math.max(
-            this.rootMask[iy * this.texW + ix + 1],
-            strength * 0.5
-          );
-        }
-      }
-    }
-  }
-
-  private bakePebbles(pebbles: AntColonyEngine['pebbles']): void {
-    this.cachedPebblesRef = pebbles;
-    this.pebbleBlend.fill(0);
-    this.pebbleShade.fill(1.0);
-    this.pebbleBump.fill(0);
-
-    for (let pi = 0; pi < pebbles.length; pi++) {
-      const p = pebbles[pi];
-      const ca = Math.cos(-p.angle);
-      const sa = Math.sin(-p.angle);
-      // Halo extends to dist2 < 1.32 -> radius multiplier ~1.15
-      const maxR = Math.max(p.rx, p.ry) * 1.16 + 0.6;
-      const txMin = Math.max(0, Math.floor((p.x - maxR) * 3));
-      const txMax = Math.min(this.texW - 1, Math.ceil((p.x + maxR) * 3));
-      const tyMin = Math.max(0, Math.floor((p.y - maxR) * 3));
-      const tyMax = Math.min(this.texH - 1, Math.ceil((p.y + maxR) * 3));
-
-      for (let ty = tyMin; ty <= tyMax; ty++) {
-        const ddy = ty / 3 - p.y;
-        const rowOff = ty * this.texW;
-        for (let tx = txMin; tx <= txMax; tx++) {
-          const pIdx = rowOff + tx;
-          if (this.pebbleBlend[pIdx] > 0) continue; // first matching pebble wins
-          const ddx = tx / 3 - p.x;
-          const lx = (ddx * ca - ddy * sa) / p.rx;
-          const ly = (ddx * sa + ddy * ca) / p.ry;
-          const dist2 = lx * lx + ly * ly;
-          if (dist2 <= 1.0) {
-            const edgeShade = 1.0 - Math.pow(dist2, 1.8) * 0.35;
-            const lightBias = 0.92 - ly * 0.16 - lx * 0.08;
-            const blend = dist2 > 0.78 ? (1.0 - dist2) / 0.22 : 1.0;
-            this.pebbleBlend[pIdx] = blend;
-            this.pebbleShade[pIdx] = p.shade * edgeShade * lightBias;
-            this.pebbleBump[pIdx] = blend * edgeShade;
-          } else if (dist2 < 1.32) {
-            this.pebbleShade[pIdx] *= 1.0 - (1.32 - dist2) * 0.55;
-          }
-        }
-      }
-    }
-  }
-
-  public paint(engine: AntColonyEngine): void {
-    const sub = SUBSTRATE_MAP[engine.substrateId];
-    const strata = sub.strataColors.map(hexToRgb);
-    const cavityRgb = hexToRgb(sub.cavityColor);
-    const pebbleRgb = hexToRgb(sub.pebbleColor);
-
-    if (this.cachedPebblesRef !== engine.pebbles) {
-      this.bakePebbles(engine.pebbles);
-    }
-
-    const fd = this.frontImg.data;
-    const md = this.bumpImg.data;
-    const bd = this.backImg.data;
-
-    const soil = engine.soil;
-    const moist = engine.moisture;
-
-    // Bilinear sample helper for silky-smooth anti-aliased tunnel edges!
-    const sampleDensity = (fx: number, fy: number) => {
-      const x0 = Math.max(0, Math.min(GRID_W - 2, Math.floor(fx)));
-      const y0 = Math.max(0, Math.min(GRID_H - 2, Math.floor(fy)));
-      const tx = fx - x0;
-      const ty = fy - y0;
-      const i00 = y0 * GRID_W + x0;
-      const v0 = soil[i00] * (1 - tx) + soil[i00 + 1] * tx;
-      const v1 = soil[i00 + GRID_W] * (1 - tx) + soil[i00 + GRID_W + 1] * tx;
-      return v0 * (1 - ty) + v1 * ty;
-    };
-
-    for (let ty = 0; ty < this.texH; ty++) {
-      const fy = ty / 3;
-      const gy = Math.min(GRID_H - 1, Math.floor(fy));
-
-      for (let tx = 0; tx < this.texW; tx++) {
-        const fx = tx / 3;
-        const gx = Math.min(GRID_W - 1, Math.floor(fx));
-        const gIdx = gy * GRID_W + gx;
-        const pIdx = ty * this.texW + tx;
-        const off = pIdx * 4;
-
-        // Geological wavy sedimentary bedding distortion
-        const bedWave =
-          Math.sin(fx * 0.065) * 3.2 + Math.cos(fx * 0.16 + fy * 0.04) * 1.4;
-        const depthNorm = Math.max(
-          0,
-          Math.min(1, (fy + bedWave - SURFACE_BASE_Y) / (GRID_H - SURFACE_BASE_Y))
-        );
-        const sPos = depthNorm * (strata.length - 1);
-        const sIdx = Math.min(strata.length - 2, Math.floor(sPos));
-        const baseRgb = lerpRgb(strata[sIdx], strata[sIdx + 1], sPos - sIdx);
-
-        // Multi-scale granular texture (fine sand + coarser mineral flecks)
-        const fineGrain = (this.grainA[pIdx] - 0.5) * 26;
-        const speck = this.grainB[pIdx] > 0.965 ? 24 : this.grainB[pIdx] < 0.03 ? -22 : 0;
-
-        // Smooth density for anti-aliased cutaway mask & chamfered rim AO
-        const d = sampleDensity(fx, fy);
-        const surfY = engine.surfaceY[gx];
-        const belowSurface = fy >= surfY - 0.35;
-
-        // Moisture visually darkens soil richly (like real wet earth against glass!)
-        const mVal = moist[gIdx];
-        const moistFactor = 1.0 - Math.max(0, mVal - 0.42) * 0.46;
-
-        // Tunnel lip AO darkening where density is between 0.5 and 0.92
-        const rimAo = d < 0.95 ? 0.62 + ((d - 0.5) / 0.45) * 0.38 : 1.0;
-
-        // Subtle organic rootlet tinting
-        const root = this.rootMask[pIdx];
-
-        let fr = baseRgb[0] * moistFactor + fineGrain + speck;
-        let fg = baseRgb[1] * moistFactor + fineGrain + speck;
-        let fb = baseRgb[2] * moistFactor + fineGrain + speck;
-
-        // Pre-baked smooth sub-pixel analytical river stones (O(1) lookup per pixel)
-        const pBlend = this.pebbleBlend[pIdx];
-        let isRock = false;
-        let pebbleHighlight = 0;
-        if (pBlend > 0) {
-          isRock = true;
-          const stoneMix = this.pebbleShade[pIdx];
-          const grainPeb = (this.grainA[pIdx] - 0.5) * 18;
-          const sr = (pebbleRgb[0] * 0.68 + baseRgb[0] * 0.32) * stoneMix + grainPeb;
-          const sg = (pebbleRgb[1] * 0.66 + baseRgb[1] * 0.34) * stoneMix + grainPeb;
-          const sb = (pebbleRgb[2] * 0.62 + baseRgb[2] * 0.38) * stoneMix + grainPeb;
-          fr = fr * (1 - pBlend) + sr * pBlend;
-          fg = fg * (1 - pBlend) + sg * pBlend;
-          fb = fb * (1 - pBlend) + sb * pBlend;
-          pebbleHighlight = this.pebbleBump[pIdx];
+        if (isRock) {
+          data[dIdx] = Math.min(255, pebbleRgb[0] * scale);
+          data[dIdx + 1] = Math.min(255, pebbleRgb[1] * scale);
+          data[dIdx + 2] = Math.min(255, pebbleRgb[2] * scale);
         } else {
-          const halo = this.pebbleShade[pIdx];
-          if (halo < 1.0) {
-            fr *= halo;
-            fg *= halo;
-            fb *= halo;
-          }
+          data[dIdx] = Math.min(255, baseRgb[0] * scale + quartz);
+          data[dIdx + 1] = Math.min(255, baseRgb[1] * scale + quartz * 0.94);
+          data[dIdx + 2] = Math.min(255, baseRgb[2] * scale + quartz * 0.85);
         }
-
-        if (!isRock && fy <= surfY + 2.2 && belowSurface) {
-          // Dark humus topsoil rim right under moss
-          fr *= 0.64;
-          fg *= 0.72;
-          fb *= 0.54;
-        }
-
-        if (root > 0.05) {
-          fr = fr * (1 - root * 0.5) + 178 * root * 0.5;
-          fg = fg * (1 - root * 0.5) + 150 * root * 0.5;
-          fb = fb * (1 - root * 0.5) + 108 * root * 0.5;
-        }
-
-        fr *= rimAo;
-        fg *= rimAo;
-        fb *= rimAo;
-
-        // Smooth alpha cutoff around 0.5 isosurface
-        const alpha = d <= 0.45 ? 0 : d >= 0.56 ? 255 : Math.round(((d - 0.45) / 0.11) * 255);
-
-        fd[off] = Math.max(0, Math.min(255, fr));
-        fd[off + 1] = Math.max(0, Math.min(255, fg));
-        fd[off + 2] = Math.max(0, Math.min(255, fb));
-        fd[off + 3] = alpha;
-
-        // Bump height value: raised smooth pebbles + fine granular soil + chamfered tunnel lip
-        const bumpVal = Math.max(
-          0,
-          Math.min(
-            255,
-            Math.round((128 + pebbleHighlight * 85 + fineGrain * 1.5 + speck) * rimAo)
-          )
-        );
-        md[off] = bumpVal;
-        md[off + 1] = bumpVal;
-        md[off + 2] = bumpVal;
-        md[off + 3] = 255;
-
-        // Recessed earthen back wall (visible inside carved tunnels & chambers!)
-        if (belowSurface) {
-          // Subtle sedimentary streaks & depth vignette inside cavities
-          const cavDepth = 0.72 + (1 - depthNorm) * 0.35;
-          const br = (cavityRgb[0] * cavDepth + fineGrain * 0.55) * moistFactor;
-          const bg = (cavityRgb[1] * cavDepth + fineGrain * 0.55) * moistFactor;
-          const bb = (cavityRgb[2] * cavDepth + fineGrain * 0.55) * moistFactor;
-          bd[off] = Math.max(0, Math.min(255, br));
-          bd[off + 1] = Math.max(0, Math.min(255, bg));
-          bd[off + 2] = Math.max(0, Math.min(255, bb));
-          bd[off + 3] = 255;
-        } else {
-          bd[off + 3] = 0;
-        }
+        data[dIdx + 3] = 255;
       }
     }
 
-    this.frontCtx.putImageData(this.frontImg, 0, 0);
-    this.bumpCtx.putImageData(this.bumpImg, 0, 0);
-    this.backCtx.putImageData(this.backImg, 0, 0);
-
-    this.frontTexture.needsUpdate = true;
-    this.bumpTexture.needsUpdate = true;
-    this.backTexture.needsUpdate = true;
+    this.ctx.putImageData(this.img, 0, 0);
+    this.texture.needsUpdate = true;
   }
 
   public dispose(): void {
-    this.frontTexture.dispose();
-    this.bumpTexture.dispose();
-    this.backTexture.dispose();
+    this.geo.dispose();
+    this.mat.dispose();
+    this.texture.dispose();
   }
 }

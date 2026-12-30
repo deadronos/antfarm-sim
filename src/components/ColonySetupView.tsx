@@ -1,6 +1,14 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
-import { SPECIES_LIST, SPECIES_MAP, SUBSTRATE_LIST, SUBSTRATE_MAP } from '../sim/config';
+import {
+  SPECIES_LIST,
+  SPECIES_MAP,
+  SUBSTRATE_LIST,
+  SUBSTRATE_MAP,
+  TERRARIUM_DEPTH_CM,
+  TERRARIUM_HEIGHT_CM,
+  TERRARIUM_WIDTH_CM,
+} from '../sim/config';
 import { encodeSeedCode } from '../sim/persistence';
 import { ColonyConfig, SpeciesId, SubstrateId } from '../sim/types';
 import { Terrarium3D } from './Terrarium3D';
@@ -104,7 +112,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                 Formicarium Lab
               </span>
               <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-[11px] text-amber-300">
-                v2.0 · Volumetric 3D
+                v3.0 · Volumetric 3D
               </span>
             </div>
           </div>
@@ -158,7 +166,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                   {selectedSubstrate.badgeText}
                 </span>
                 <span className="inline-flex items-center px-2.5 py-1 rounded bg-obsidian-950/80 backdrop-blur-md border border-amber-400/30 font-mono text-[11px] text-amber-300">
-                  Sculpted GLB + Marching Squares
+                  Sculpted GLB + 3D Marching Cubes
                 </span>
               </div>
             </div>
@@ -179,7 +187,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                 </span>
               </div>
               <span className="font-mono text-[11px] text-stone-400 tabular-nums">
-                45 × 30 × 10 cm
+                {TERRARIUM_WIDTH_CM} × {TERRARIUM_HEIGHT_CM} × {TERRARIUM_DEPTH_CM} cm
               </span>
             </div>
           </div>

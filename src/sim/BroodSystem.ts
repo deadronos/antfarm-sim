@@ -1,4 +1,4 @@
-import { SPECIES_MAP } from './config';
+import { GRID_D, GRID_W, SPECIES_MAP } from './config';
 import { FieldSystem } from './FieldSystem';
 import { clamp } from './math';
 import { RngFn } from './prng';
@@ -24,7 +24,14 @@ export interface BroodUpdateContext {
   heatingPad?: HeatingPadMode;
   rng: RngFn;
   onQueenLayEgg: (cropCost: number) => void;
-  onEclose: (caste: AntCaste, role: AntRole, x: number, y: number, nurseryName: string) => void;
+  onEclose: (
+    caste: AntCaste,
+    role: AntRole,
+    x: number,
+    y: number,
+    z: number,
+    nurseryName: string
+  ) => void;
 }
 
 export class BroodSystem {
@@ -49,15 +56,16 @@ export class BroodSystem {
     const initialBrood = demoMode ? 30 : 12;
     const stages: Array<'egg' | 'larva' | 'pupa'> = ['egg', 'larva', 'pupa'];
     for (let i = 0; i < initialBrood; i++) {
-      const bx = nurseryChamber.x + (rng() - 0.5) * 13;
-      const by = terrain.findFloorY(bx, nurseryChamber.y) - 0.55 - (i % 2) * 0.35;
+      const bx = clamp(nurseryChamber.x + (rng() - 0.5) * 6.5, 3, GRID_W - 4);
+      const bz = clamp(nurseryChamber.z + (rng() - 0.5) * 6.5, 3, GRID_D - 4);
+      const by = terrain.findFloorY(bx, nurseryChamber.y, bz) - 0.4 - (i % 2) * 0.25;
       this.brood.push({
         id: this.nextBroodId++,
         stage: stages[i % 3],
         progress: rng() * 0.85,
         x: bx,
         y: by,
-        z: (rng() - 0.5) * 0.45,
+        z: bz,
         carriedByAntId: null,
       });
     }
@@ -68,10 +76,10 @@ export class BroodSystem {
     const queenChamber = ctx.chambers[0];
     if (!nursery || !queenChamber) return;
 
-    // Emit brood pheromone around nursery
-    ctx.fields.depositPheromone(nursery.x, nursery.y, 'brood', 0.16 * dt);
+    // Emit 3D brood pheromone around nursery
+    ctx.fields.depositPheromone(nursery.x, nursery.y, nursery.z, 'brood', 0.16 * dt);
 
-    // Queen lays eggs gated on queen.crop and queenVitality (rewarding active nurse trophallaxis)
+    // Queen lays eggs gated on queen.crop and queenVitality
     if (ctx.queenCrop > 0.35 && ctx.queenVitality > 50) {
       const cropFactor = Math.min(1, Math.max(0, (ctx.queenCrop - 0.35) / 0.55));
       const vitalityFactor = Math.min(1, Math.max(0.35, (ctx.queenVitality - 50) / 50));
@@ -79,15 +87,16 @@ export class BroodSystem {
       this.eggLayTimer += dt * layRate;
       if (this.eggLayTimer > 12 && this.brood.length < 48 && ctx.antCount < 180) {
         this.eggLayTimer = 0;
-        const ex = queenChamber.x + (ctx.rng() - 0.5) * 6;
-        const ey = ctx.terrain.findFloorY(ex, queenChamber.y) - 0.55;
+        const ex = clamp(queenChamber.x + (ctx.rng() - 0.5) * 4.0, 3, GRID_W - 4);
+        const ez = clamp(queenChamber.z + (ctx.rng() - 0.5) * 4.0, 3, GRID_D - 4);
+        const ey = ctx.terrain.findFloorY(ex, queenChamber.y, ez) - 0.4;
         this.brood.push({
           id: this.nextBroodId++,
           stage: 'egg',
           progress: 0,
           x: ex,
           y: ey,
-          z: (ctx.rng() - 0.5) * 0.4,
+          z: ez,
           carriedByAntId: null,
         });
         ctx.onQueenLayEgg(0.08);
@@ -102,18 +111,17 @@ export class BroodSystem {
       const b = this.brood[i];
       if (b.carriedByAntId !== null) continue;
 
-      // Individual brood items emit localized brood pheromone so nurses can locate stray eggs/larvae
-      ctx.fields.depositPheromone(b.x, b.y, 'brood', 0.08 * dt);
+      ctx.fields.depositPheromone(b.x, b.y, b.z, 'brood', 0.08 * dt);
 
-      // Gravity: if the floor beneath a brood item was excavated, settle smoothly onto the new floor
-      const floorY = ctx.terrain.findFloorY(b.x, b.y) - 0.55;
-      if (b.y < floorY - 0.25) {
-        b.y = Math.min(floorY, b.y + 18 * dt);
+      // 3D gravity: settle smoothly onto the new floor if soil beneath was excavated
+      const floorY = ctx.terrain.findFloorY(b.x, b.y, b.z) - 0.4;
+      if (b.y < floorY - 0.2) {
+        b.y = Math.min(floorY, b.y + 14 * dt);
       }
 
       const localTemp = ctx.fields.getLocalTemperatureC(
         b.y,
-        ctx.terrain.getSurfaceY(b.x),
+        ctx.terrain.getSurfaceY(b.x, b.z),
         ctx.temperatureC,
         b.x,
         ctx.heatingPad ?? 'off'
@@ -128,7 +136,6 @@ export class BroodSystem {
           b.stage = 'pupa';
           b.progress = 0;
         } else {
-          // Eclosion -> brand new pale golden callow ant
           this.brood.splice(i, 1);
           if (ctx.antCount < 185) {
             const caste: AntCaste = ctx.rng() < spec.majorRatio ? 'major' : 'minor';
@@ -141,7 +148,7 @@ export class BroodSystem {
                     ? 'forager'
                     : 'excavator';
             this.recentHatches++;
-            ctx.onEclose(caste, role, b.x, b.y, nursery.name);
+            ctx.onEclose(caste, role, b.x, b.y, b.z, nursery.name);
           }
         }
       }

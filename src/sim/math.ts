@@ -8,6 +8,20 @@ export function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.sqrt(dx * dx + dy * dy);
 }
 
+export function dist3(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number
+): number {
+  const dx = ax - bx;
+  const dy = ay - by;
+  const dz = az - bz;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
 export function normalizeAngle(a: number): number {
   let r = ((a + Math.PI) % (Math.PI * 2)) - Math.PI;
   if (r < -Math.PI) r += Math.PI * 2;

@@ -42,6 +42,10 @@ export class AntInstancedRenderer {
 
   private dummy = new THREE.Object3D();
   private posTmp = new THREE.Vector3();
+  private fwdTmp = new THREE.Vector3();
+  private upTmp = new THREE.Vector3();
+  private rightTmp = new THREE.Vector3();
+  private basisMat = new THREE.Matrix4();
   private selectedPosOut = new THREE.Vector3();
   private colorA = new THREE.Color();
   private colorB = new THREE.Color();
@@ -236,7 +240,10 @@ export class AntInstancedRenderer {
     return { mesh, stateAttr, stateArray, maxCount };
   }
 
-  public update(engine: AntColonyEngine): { selectedPos: THREE.Vector3 | null; selectedScale: number } {
+  public update(
+    engine: AntColonyEngine,
+    maxVisibleGz = Infinity
+  ): { selectedPos: THREE.Vector3 | null; selectedScale: number } {
     if (!this.ready || !this.minorBatch || !this.majorBatch || !this.queenBatch) {
       return { selectedPos: null, selectedScale: 1 };
     }
@@ -257,6 +264,7 @@ export class AntInstancedRenderer {
 
     for (let i = 0; i < engine.ants.length; i++) {
       const ant = engine.ants[i];
+      if (ant.z > maxVisibleGz) continue;
       const batch =
         ant.caste === 'queen'
           ? this.queenBatch
@@ -279,15 +287,38 @@ export class AntInstancedRenderer {
             : spec.minorScale) * 0.92;
 
       const wp = gridToWorldOut(ant.x, ant.y, ant.z, this.posTmp);
-      const worldAngle = -ant.angle; // invert Y for Three.js +Y up
       const bob = Math.sin(ant.legPhase * 2) * 0.008 * ant.speedNorm;
 
-      // Orient ant smoothly along movement vector using ZYX order:
-      // 1) local spine roll around +X driven by smooth soil-normal wallRoll:
-      //    - blends naturally onto floors, sloped tunnel walls, domed ceilings, and -Z back-wall clinging
-      // 2) world Z heading rotation so head ALWAYS points strictly along movement direction!
-      this.dummy.position.set(wp.x, wp.y + bob, wp.z);
-      this.dummy.rotation.set(ant.wallRoll, 0, worldAngle, 'ZYX');
+      // Full 3D orthonormal surface-clinging basis (GLB ant faces +X, dorsal +Y, right +Z)
+      // Grid Y is downward, so World Y = -Grid Y!
+      this.fwdTmp.set(ant.dirX, -ant.dirY, ant.dirZ);
+      if (this.fwdTmp.lengthSq() < 1e-4) this.fwdTmp.set(1, 0, 0);
+      else this.fwdTmp.normalize();
+
+      this.upTmp.set(ant.normX, -ant.normY, ant.normZ);
+      if (this.upTmp.lengthSq() < 1e-4) this.upTmp.set(0, 1, 0);
+      else this.upTmp.normalize();
+
+      // Orthonormalize right = fwd x up; if nearly collinear, pick safe fallback up
+      this.rightTmp.crossVectors(this.fwdTmp, this.upTmp);
+      if (this.rightTmp.lengthSq() < 1e-4) {
+        this.upTmp.set(0, 1, 0);
+        this.rightTmp.crossVectors(this.fwdTmp, this.upTmp);
+        if (this.rightTmp.lengthSq() < 1e-4) {
+          this.upTmp.set(0, 0, 1);
+          this.rightTmp.crossVectors(this.fwdTmp, this.upTmp);
+        }
+      }
+      this.rightTmp.normalize();
+      this.upTmp.crossVectors(this.rightTmp, this.fwdTmp).normalize();
+
+      this.basisMat.makeBasis(this.fwdTmp, this.upTmp, this.rightTmp);
+      this.dummy.position.set(
+        wp.x + this.upTmp.x * bob,
+        wp.y + this.upTmp.y * bob,
+        wp.z + this.upTmp.z * bob
+      );
+      this.dummy.quaternion.setFromRotationMatrix(this.basisMat);
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       batch.mesh.setMatrixAt(idx, this.dummy.matrix);
@@ -305,27 +336,25 @@ export class AntInstancedRenderer {
       batch.stateArray[sOff + 2] = ant.mandibleOpen;
       batch.stateArray[sOff + 3] = ant.crop;
 
-      // Carried item held cleanly in front mandibles (or hoisted aloft for leafcutter sails!)
+      // Carried item held cleanly in front mandibles in 3D (or hoisted aloft for leafcutter sails!)
       if (ant.carrying !== 'none') {
-        const dirX = Math.cos(worldAngle);
-        const dirY = Math.sin(worldAngle);
         if (ant.carrying === 'leaf' && leafIdx < MAX_CARRY) {
           this.dummy.position.set(
-            wp.x + dirX * 0.28 * scale,
-            wp.y + dirY * 0.28 * scale + 0.16 * scale,
-            wp.z + 0.04
+            wp.x + (this.fwdTmp.x * 0.28 + this.upTmp.x * 0.16) * scale,
+            wp.y + (this.fwdTmp.y * 0.28 + this.upTmp.y * 0.16) * scale,
+            wp.z + (this.fwdTmp.z * 0.28 + this.upTmp.z * 0.16) * scale
           );
-          this.dummy.rotation.set(0.15, 0.2, worldAngle + Math.sin(ant.legPhase) * 0.12);
+          this.dummy.quaternion.setFromRotationMatrix(this.basisMat);
           this.dummy.scale.setScalar(scale * 1.15);
           this.dummy.updateMatrix();
           this.carryLeafInst.setMatrixAt(leafIdx++, this.dummy.matrix);
         } else if (orbIdx < MAX_CARRY) {
           this.dummy.position.set(
-            wp.x + dirX * 0.34 * scale,
-            wp.y + dirY * 0.34 * scale + bob,
-            wp.z
+            wp.x + this.fwdTmp.x * 0.34 * scale,
+            wp.y + this.fwdTmp.y * 0.34 * scale,
+            wp.z + this.fwdTmp.z * 0.34 * scale
           );
-          this.dummy.rotation.set(0, 0, worldAngle);
+          this.dummy.quaternion.setFromRotationMatrix(this.basisMat);
           const itemScale =
             ant.carrying === 'brood'
               ? 1.15

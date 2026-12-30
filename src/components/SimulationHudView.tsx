@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { labAudio } from '../audio/labAudio';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
-import { GRID_W, SPECIES_MAP } from '../sim/config';
+import { GRID_D, GRID_W, SPECIES_MAP } from '../sim/config';
 import { evaluateMilestones } from '../sim/milestones';
 import {
   CameraPreset,
@@ -50,6 +50,8 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
   const [showChamberLabels, setShowChamberLabels] = useState(true);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('diorama');
   const [cameraPresetNonce, setCameraPresetNonce] = useState(0);
+  const [cutawaySlice, setCutawaySlice] = useState(1.0);
+  const [xrayEarth, setXrayEarth] = useState(false);
   const [tapGlassNonce, setTapGlassNonce] = useState(0);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [notebookOpen, setNotebookOpen] = useState(false);
@@ -127,6 +129,11 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           setAnnouncement(!prev ? 'Chamber depth pins shown.' : 'Chamber depth pins hidden.');
           return !prev;
         });
+      } else if (key === 'x') {
+        setXrayEarth((prev) => {
+          setAnnouncement(!prev ? 'Translucent X-Ray earth enabled.' : 'Solid granular earth restored.');
+          return !prev;
+        });
       }
     };
 
@@ -160,7 +167,12 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
   };
 
   const handleTapGlass = () => {
-    engine.triggerAlarm(GRID_W * 0.5, 42);
+    const hub = engine.chambers.find((c) => c.id === 'hub') || engine.chambers[0];
+    if (hub) {
+      engine.triggerAlarm(hub.x, hub.y, hub.z);
+    } else {
+      engine.triggerAlarm(GRID_W * 0.5, 24, GRID_D * 0.56);
+    }
     setTapGlassNonce((n) => n + 1);
     labAudio.playGlassTap();
     setAnnouncement('Tapped terrarium glass. Alarm pheromone pulse emitted.');
@@ -224,6 +236,8 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           showChamberLabels={showChamberLabels}
           cameraPreset={cameraPreset}
           cameraPresetNonce={cameraPresetNonce}
+          cutawaySlice={cutawaySlice}
+          xrayEarth={xrayEarth}
           tapGlassNonce={tapGlassNonce}
           onInteract={onForceRefresh}
           onExitFollow={() => setCameraPreset('diorama')}
@@ -298,7 +312,14 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           onGlobalMist={handleGlobalMist}
         />
 
-        <CameraPresetDock cameraPreset={cameraPreset} onSelectPreset={selectPreset} />
+        <CameraPresetDock
+          cameraPreset={cameraPreset}
+          cutawaySlice={cutawaySlice}
+          xrayEarth={xrayEarth}
+          onSelectPreset={selectPreset}
+          onChangeCutawaySlice={setCutawaySlice}
+          onToggleXrayEarth={() => setXrayEarth((v) => !v)}
+        />
 
         {/* Non-Intrusive Field Notebook Research Milestones Popover */}
         <aside className="absolute right-3.5 bottom-3.5 z-20 flex flex-col items-end gap-2">

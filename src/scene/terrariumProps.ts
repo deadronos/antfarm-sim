@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
-import { SURFACE_BASE_Y } from '../sim/config';
+import { GRID_H, SURFACE_BASE_Y } from '../sim/config';
 import { gridToWorldOut, WORLD_D, WORLD_H, WORLD_W } from './marchingSquaresSoil';
 
 export interface TerrariumEnclosure {
@@ -362,7 +362,7 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
   rCtx.fillStyle = 'rgba(220, 235, 240, 0.68)';
   rCtx.font = '600 18px "Fira Code", monospace';
   rCtx.textAlign = 'right';
-  const surfPxY = (SURFACE_BASE_Y / 120) * 512;
+  const surfPxY = (SURFACE_BASE_Y / GRID_H) * 512;
   for (let cm = 0; cm <= 25; cm += 1) {
     const py = surfPxY + (cm / 28) * (512 - surfPxY);
     if (py > 502) break;
@@ -397,7 +397,7 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
   const surfacePosTmp = new THREE.Vector3();
   const surfaceProps: Array<{ object: THREE.Object3D; gx: number; gz: number; yOffset: number }> = [];
   const registerSurfaceProp = (object: THREE.Object3D, gx: number, gz: number, yOffset: number) => {
-    const sy = currentEngine.surfaceY[gx] ?? SURFACE_BASE_Y;
+    const sy = currentEngine.getSurfaceY(gx, gz);
     const wp = gridToWorldOut(gx, sy, gz, surfacePosTmp);
     object.position.set(wp.x, wp.y + yOffset, wp.z);
     surfaceProps.push({ object, gx, gz, yOffset });
@@ -406,7 +406,7 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     currentEngine = eng;
     for (let i = 0; i < surfaceProps.length; i++) {
       const p = surfaceProps[i];
-      const sy = eng.surfaceY[p.gx] ?? SURFACE_BASE_Y;
+      const sy = eng.getSurfaceY(p.gx, p.gz);
       const wp = gridToWorldOut(p.gx, sy, p.gz, surfacePosTmp);
       p.object.position.set(wp.x, wp.y + p.yOffset, wp.z);
     }
@@ -420,16 +420,25 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     })
   );
 
-  // Lush multi-tuft velvet moss cushions hugging the surface
-  const mossClusters = [14, 24, 38, 62, 114, 132, 152, 166];
-  const tuftGeo = track(new THREE.DodecahedronGeometry(0.32, 2));
-  for (const mx of mossClusters) {
+  // Lush multi-tuft velvet moss cushions distributed across the full 3D topsoil
+  const mossClusters: Array<[number, number]> = [
+    [10, 14],
+    [18, 46],
+    [28, 12],
+    [54, 14],
+    [66, 46],
+    [74, 34],
+    [14, 28],
+    [72, 12],
+  ];
+  const tuftGeo = track(new THREE.DodecahedronGeometry(0.38, 2));
+  for (const [mx, mz] of mossClusters) {
     const cluster = new THREE.Group();
-    registerSurfaceProp(cluster, mx, Math.sin(mx * 0.7) * 0.28, 0.04);
+    registerSurfaceProp(cluster, mx, mz, 0.04);
     for (let t = 0; t < 4; t++) {
       const tuft = new THREE.Mesh(tuftGeo, mossMat);
       const a = (t / 4) * Math.PI * 2 + mx;
-      tuft.position.set(Math.cos(a) * 0.24, t === 0 ? 0.08 : 0.02, Math.sin(a) * 0.18);
+      tuft.position.set(Math.cos(a) * 0.28, t === 0 ? 0.08 : 0.02, Math.sin(a) * 0.24);
       tuft.scale.set(1.25 + (t % 2) * 0.35, 0.42 + (t === 0 ? 0.15 : 0), 1.05);
       tuft.receiveShadow = true;
       cluster.add(tuft);
@@ -464,10 +473,15 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
           side: THREE.DoubleSide,
         })
       );
-      const fernSpots = [22, 66, 128, 160];
-      for (const fx of fernSpots) {
+      const fernSpots: Array<[number, number]> = [
+        [12, 12],
+        [24, 48],
+        [62, 48],
+        [72, 14],
+      ];
+      for (const [fx, fz] of fernSpots) {
         const fernPlant = new THREE.Group();
-        registerSurfaceProp(fernPlant, fx, Math.cos(fx) * 0.22, 0.02);
+        registerSurfaceProp(fernPlant, fx, fz, 0.02);
         const frondCount = 6;
         for (let f = 0; f < frondCount; f++) {
           const mesh = new THREE.Mesh(frondGeo, fernMat);
@@ -508,9 +522,8 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
           metalness: 0.02,
         })
       );
-      const bx = 42;
       const branch = new THREE.Mesh(woodGeo, branchMat);
-      registerSurfaceProp(branch, bx, -0.15, 0.16);
+      registerSurfaceProp(branch, 22, 24, 0.16);
       branch.rotation.set(0.08, 0.24, -0.06);
       branch.scale.setScalar(1.05);
       branch.castShadow = true;
@@ -544,10 +557,10 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
         })
       );
       const rockSpots: Array<[number, number, number]> = [
-        [30, 0.28, 0.95],
-        [75, -0.22, 0.78],
-        [108, 0.24, 1.15],
-        [142, -0.18, 0.85],
+        [16, 42, 1.05],
+        [36, 16, 0.85],
+        [58, 38, 1.18],
+        [70, 44, 0.92],
       ];
       for (const [rx, rz, rScale] of rockSpots) {
         const stone = new THREE.Mesh(rockGeo, stoneMat);

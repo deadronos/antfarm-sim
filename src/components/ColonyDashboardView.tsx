@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
-import { SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
+import { GRID_D, GRID_W, SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
 import { evaluateMilestones } from '../sim/milestones';
 import { encodeSeedCode, serializeColony } from '../sim/persistence';
 import { ColonyFocus, ColonySnapshot, TelemetryPoint } from '../sim/types';
@@ -161,8 +161,10 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
   };
 
   const handleDropFood = () => {
-    const x = 35 + Math.random() * 110;
-    engine.dropFoodAt(x, 18, species.preferredFood);
+    const x = 10 + Math.random() * (GRID_W - 20);
+    const z = 10 + Math.random() * (GRID_D - 20);
+    const y = engine.getSurfaceY(x, z) - 0.35;
+    engine.dropFoodAt(x, y, species.preferredFood, z);
     onForceRefresh();
   };
 

@@ -24,6 +24,8 @@ interface Terrarium3DProps {
   showChamberLabels: boolean;
   cameraPreset: CameraPreset;
   cameraPresetNonce: number;
+  cutawaySlice?: number;
+  xrayEarth?: boolean;
   tapGlassNonce?: number;
   previewMode?: boolean;
   onInteract?: () => void;
@@ -41,6 +43,8 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
   showChamberLabels,
   cameraPreset,
   cameraPresetNonce,
+  cutawaySlice = 1.0,
+  xrayEarth = false,
   tapGlassNonce = 0,
   previewMode = false,
   onInteract,
@@ -60,6 +64,8 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
     redLightMode,
     showChamberLabels,
     cameraPreset,
+    cutawaySlice,
+    xrayEarth,
     previewMode,
     onInteract,
     onExitFollow,
@@ -76,6 +82,8 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
       redLightMode,
       showChamberLabels,
       cameraPreset,
+      cutawaySlice,
+      xrayEarth,
       previewMode,
       onInteract,
       onExitFollow,
@@ -93,6 +101,8 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = ({
     redLightMode,
     showChamberLabels,
     cameraPreset,
+    cutawaySlice,
+    xrayEarth,
     previewMode,
     onInteract,
     onExitFollow,

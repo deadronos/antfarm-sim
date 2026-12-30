@@ -1,7 +1,7 @@
-import { GRID_H, GRID_W, SPECIES_MAP, SURFACE_BASE_Y } from './config';
-import { updateSmoothRenderFlip } from './AntLocomotion';
+import { updateSmoothSurfaceNormal3D } from './AntLocomotion';
+import { GRID_D, GRID_H, GRID_W, SPECIES_MAP, SURFACE_BASE_Y } from './config';
 import { FieldSystem } from './FieldSystem';
-import { clamp, dist, turnToward } from './math';
+import { clamp, dist3 } from './math';
 import { NavFlowFields } from './NavFlowFields';
 import { RngFn } from './prng';
 import { SpatialHash } from './SpatialHash';
@@ -40,16 +40,13 @@ export interface BehaviorContext {
   rng: RngFn;
   onDeliverFood: (kind: FoodKind) => void;
   onMulchLeaf: (amount: number) => void;
-  onDepositSoilMound: (entranceX: number) => void;
+  onDepositSoilMound: (entranceX: number, entranceZ: number) => void;
   onAntDied: (ant: AntEntity) => void;
 }
 
-/**
- * Species-specific circadian foraging rhythm multiplier:
- * - Lasius niger: diurnal (daytime peak)
- * - Camponotus: crepuscular/nocturnal (dusk/night peak)
- * - Atta cephalotes: tropical steady (mild circadian ripple)
- */
+const alarmGradTmp = { dx: 0, dy: 0, dz: 0 };
+
+/** Species-specific circadian foraging rhythm multiplier */
 export function getCircadianForageMultiplier(speciesId: SpeciesId, timeOfDayHours: number): number {
   const profile = SPECIES_MAP[speciesId].circadianProfile;
   if (profile === 'diurnal') {
@@ -61,11 +58,7 @@ export function getCircadianForageMultiplier(speciesId: SpeciesId, timeOfDayHour
   return 0.96 + 0.08 * Math.sin(((timeOfDayHours - 8) / 24) * Math.PI * 2);
 }
 
-/**
- * Chooses the optimal chamber for brood thermoregulation & microclimate care:
- * - Pupae prefer warmer, moderately drier upper chambers when ambient temperature is warm.
- * - Eggs and larvae prefer the moister, thermally buffered Brood Nursery (or deeper moist vault).
- */
+/** Chooses optimal 3D chamber for brood thermoregulation & microclimate care */
 export function selectThermoregulationChamber(
   brood: BroodItem,
   chambers: Chamber[],
@@ -76,11 +69,10 @@ export function selectThermoregulationChamber(
   if (!nursery) return null;
 
   if (brood.stage === 'pupa' && temperatureC >= 23.4) {
-    // Look for a warmer upper excavated chamber with moderate humidity
     let bestUpper: Chamber | null = null;
     for (const c of chambers) {
-      if (c.kind === 'excavated' && c.y < nursery.y - 12) {
-        const m = fields.sampleMoisture(c.x, c.y);
+      if (c.kind === 'excavated' && c.y < nursery.y - 6) {
+        const m = fields.sampleMoisture(c.x, c.y, c.z);
         if (m < 0.78 && (!bestUpper || c.y < bestUpper.y)) {
           bestUpper = c;
         }
@@ -89,12 +81,11 @@ export function selectThermoregulationChamber(
     if (bestUpper) return bestUpper;
   }
 
-  // Larvae, eggs, and cool-night pupae belong in the moist, thermally buffered Brood Nursery
   if (brood.stage === 'larva') {
-    const nurseryMoist = fields.sampleMoisture(nursery.x, nursery.y);
+    const nurseryMoist = fields.sampleMoisture(nursery.x, nursery.y, nursery.z);
     if (nurseryMoist < 0.45) {
       const queen = chambers.find((c) => c.kind === 'queen');
-      if (queen && fields.sampleMoisture(queen.x, queen.y) > nurseryMoist + 0.08) {
+      if (queen && fields.sampleMoisture(queen.x, queen.y, queen.z) > nurseryMoist + 0.08) {
         return queen;
       }
     }
@@ -108,27 +99,37 @@ export function createAnt(
   role: AntRole,
   x: number,
   y: number,
+  z: number,
   rng: RngFn
 ): AntEntity {
-  const startAngle = rng() * Math.PI * 2;
+  const yaw = rng() * Math.PI * 2;
+  const dirX = Math.cos(yaw);
+  const dirZ = Math.sin(yaw);
   return {
     id,
     caste,
     role,
     x,
     y,
-    z: (rng() - 0.5) * 0.56,
-    vx: Math.cos(startAngle) * 2,
-    vy: Math.sin(startAngle) * 2,
-    vz: 0,
-    angle: startAngle,
-    renderFlip: Math.cos(startAngle) < 0 ? -1 : 1,
+    z,
+    vx: dirX * 1.5,
+    vy: 0,
+    vz: dirZ * 1.5,
+    angle: yaw,
+    dirX,
+    dirY: 0,
+    dirZ,
+    normX: 0,
+    normY: -1,
+    normZ: 0,
+    renderFlip: 1,
     surfaceNormalAngle: -Math.PI * 0.5,
-    wallRoll: Math.cos(startAngle) < 0 ? Math.PI - 0.35 : 0.35,
+    wallRoll: 0.35,
     wallSlideDir: rng() < 0.5 ? 1 : -1,
     stuckTimer: 0,
     anchorX: x,
     anchorY: y,
+    anchorZ: z,
     speedNorm: 0.5,
     task: caste === 'queen' ? 'laying_eggs' : caste === 'major' ? 'patrolling' : 'foraging',
     carrying: 'none',
@@ -138,25 +139,26 @@ export function createAnt(
     ageHours: 24 + rng() * 140,
     targetX: x,
     targetY: y,
+    targetZ: z,
     legPhase: rng() * Math.PI * 2,
     antennaPhase: rng() * Math.PI * 2,
     mandibleOpen: 0,
     stateTimer: 2 + rng() * 6,
     partnerId: null,
-    logMessage: 'Exploring subterranean gallery.',
+    logMessage: 'Exploring 3D subterranean gallery.',
   };
 }
 
 export function assignWorkerTask(ant: AntEntity, ctx: BehaviorContext): void {
   const spec = SPECIES_MAP[ctx.speciesId];
 
-  // Prioritize necrophoresis (undertaker duty) when unclaimed corpses/refuse exist outside Compost Sump
   const unclaimedWaste = ctx.wasteItems.find((w) => !w.inCompost && w.carriedByAntId === null);
   if (unclaimedWaste && ctx.rng() < 0.55) {
     ant.role = 'nurse';
     ant.task = 'carrying_waste';
     ant.targetX = unclaimedWaste.x;
     ant.targetY = unclaimedWaste.y;
+    ant.targetZ = unclaimedWaste.z;
     ant.stateTimer = 14 + ctx.rng() * 10;
     ant.logMessage = 'Dispatched as undertaker for necrophoresis toward Compost Sump.';
     return;
@@ -179,23 +181,23 @@ export function assignWorkerTask(ant: AntEntity, ctx: BehaviorContext): void {
           : ctx.foodDrops[Math.floor(ctx.rng() * ctx.foodDrops.length)];
       ant.targetX = drop.x;
       ant.targetY = drop.y;
+      ant.targetZ = drop.z;
     } else {
-      const sx = 14 + ctx.rng() * (GRID_W - 28);
+      const sx = 6 + ctx.rng() * (GRID_W - 12);
+      const sz = 6 + ctx.rng() * (GRID_D - 12);
       ant.targetX = sx;
-      ant.targetY = ctx.terrain.getSurfaceY(sx) - 0.45;
+      ant.targetZ = sz;
+      ant.targetY = ctx.terrain.getSurfaceY(sx, sz) - 0.35;
     }
-    ant.logMessage = 'Following foraging pheromone gradient toward surface terrain.';
+    ant.logMessage = 'Following 3D foraging pheromone plume toward surface terrain.';
   } else if (r < forageProb + digProb) {
     ant.role = 'excavator';
     ant.task = 'digging';
     const chamber = ctx.chambers[Math.floor(ctx.rng() * ctx.chambers.length)];
-    ant.targetX = clamp(chamber.x + (ctx.rng() - 0.5) * 34, 14, GRID_W - 14);
-    ant.targetY = clamp(
-      chamber.y + (ctx.rng() - 0.35) * 22,
-      SURFACE_BASE_Y + 10,
-      GRID_H - 12
-    );
-    ant.logMessage = `Expanding subterranean gallery near ${chamber.name}.`;
+    ant.targetX = clamp(chamber.x + (ctx.rng() - 0.5) * 20, 6, GRID_W - 6);
+    ant.targetY = clamp(chamber.y + (ctx.rng() - 0.35) * 14, SURFACE_BASE_Y + 6, GRID_H - 7);
+    ant.targetZ = clamp(chamber.z + (ctx.rng() - 0.5) * 20, 6, GRID_D - 6);
+    ant.logMessage = `Expanding 3D subterranean gallery near ${chamber.name}.`;
   } else {
     ant.role = 'nurse';
     const queenChamber = ctx.chambers[0];
@@ -203,55 +205,54 @@ export function assignWorkerTask(ant: AntEntity, ctx: BehaviorContext): void {
     const strayEgg = ctx.brood.find(
       (b) =>
         b.carriedByAntId === null &&
-        dist(b.x, b.y, queenChamber.x, queenChamber.y) < 12 &&
-        dist(b.x, b.y, nursery.x, nursery.y) > 18
+        dist3(b.x, b.y, b.z, queenChamber.x, queenChamber.y, queenChamber.z) < 9 &&
+        dist3(b.x, b.y, b.z, nursery.x, nursery.y, nursery.z) > 12
     );
-    // Check for brood thermoregulation candidate (e.g., pupa to warm upper chamber, larva to moist nursery)
     const thermoCandidate = ctx.brood.find((b) => {
       if (b.carriedByAntId !== null) return false;
       const ideal = selectThermoregulationChamber(b, ctx.chambers, ctx.fields, ctx.temperatureC);
-      return ideal !== null && dist(b.x, b.y, ideal.x, ideal.y) > 18;
+      return ideal !== null && dist3(b.x, b.y, b.z, ideal.x, ideal.y, ideal.z) > 12;
     });
 
     if (ctx.queenCrop < 0.72 && ant.crop >= 0.55 && ctx.rng() < 0.65) {
       ant.task = 'tending_brood';
-      ant.targetX = queenChamber.x + (ctx.rng() - 0.5) * 6;
-      ant.targetY = ctx.terrain.findFloorY(ant.targetX, queenChamber.y) - 1.0;
+      ant.targetX = clamp(queenChamber.x + (ctx.rng() - 0.5) * 4, 3, GRID_W - 4);
+      ant.targetZ = clamp(queenChamber.z + (ctx.rng() - 0.5) * 4, 3, GRID_D - 4);
+      ant.targetY = ctx.terrain.findFloorY(ant.targetX, queenChamber.y, ant.targetZ) - 0.8;
       ant.logMessage = 'Bringing liquid crop nectar to feed the Royal Queen.';
     } else if (strayEgg && ctx.rng() < 0.55) {
       ant.task = 'tending_brood';
       ant.targetX = strayEgg.x;
       ant.targetY = strayEgg.y;
+      ant.targetZ = strayEgg.z;
       ant.logMessage = 'Moving to Royal Chamber to carry newly laid egg to Brood Nursery.';
     } else if (thermoCandidate && ctx.rng() < 0.45) {
       ant.task = 'tending_brood';
       ant.targetX = thermoCandidate.x;
       ant.targetY = thermoCandidate.y;
+      ant.targetZ = thermoCandidate.z;
       ant.logMessage = `Sensing brood microclimate; moving to thermoregulate ${thermoCandidate.stage}.`;
     } else if (spec.hasFungusGarden && (ctx.leafMulchStock > 0.5 || ctx.rng() < 0.35)) {
       const fungus = ctx.chambers.find((c) => c.kind === 'fungus') || nursery;
       ant.task = 'tending_fungus';
-      ant.targetX = fungus.x + (ctx.rng() - 0.5) * 8;
-      ant.targetY = ctx.terrain.findFloorY(ant.targetX, fungus.y) - 1.0;
+      ant.targetX = clamp(fungus.x + (ctx.rng() - 0.5) * 5, 3, GRID_W - 4);
+      ant.targetZ = clamp(fungus.z + (ctx.rng() - 0.5) * 5, 3, GRID_D - 4);
+      ant.targetY = ctx.terrain.findFloorY(ant.targetX, fungus.y, ant.targetZ) - 0.8;
       ant.logMessage = 'Cultivating symbiotic Leucoagaricus mycelium in Fungus Garden.';
     } else {
       ant.task = 'tending_brood';
-      ant.targetX = nursery.x + (ctx.rng() - 0.5) * 10;
-      ant.targetY = ctx.terrain.findFloorY(ant.targetX, nursery.y) - 1.0;
+      ant.targetX = clamp(nursery.x + (ctx.rng() - 0.5) * 6, 3, GRID_W - 4);
+      ant.targetZ = clamp(nursery.z + (ctx.rng() - 0.5) * 6, 3, GRID_D - 4);
+      ant.targetY = ctx.terrain.findFloorY(ant.targetX, nursery.y, ant.targetZ) - 0.8;
       ant.logMessage = 'Grooming larvae and regulating brood nursery microclimate.';
     }
   }
   ant.stateTimer = 8 + ctx.rng() * 14;
 }
 
-/**
- * Updates vitals, trophallaxis pause, queen movement, and worker/soldier task transitions.
- * Returns true if the ant's full update for this tick is already complete (trophallaxis or queen).
- */
 export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext): boolean {
   const spec = SPECIES_MAP[ctx.speciesId];
 
-  // Aging, callow chitin darkening (sclerotization), and metabolic energy consumption
   ant.ageHours += dt * 0.063;
   if (ant.sclerotization < 1) {
     ant.sclerotization = Math.min(1, ant.sclerotization + dt * 0.015);
@@ -274,14 +275,12 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
 
     ant.energy = Math.max(0, ant.energy - activityDrain * dt);
 
-    // Metabolize crop nectar into energy
     if (ant.energy < 0.88 && ant.crop > 0.14) {
       const cropBurn = Math.min(ant.crop - 0.12, 0.006 * dt);
       ant.crop -= cropBurn;
       ant.energy = Math.min(1, ant.energy + cropBurn * 1.45);
     }
 
-    // Refuel crop & energy when passing through Granary or Fungus Garden with colony reserves
     const storageChamber =
       (spec.hasFungusGarden
         ? ctx.chambers.find((c) => c.kind === 'fungus')
@@ -290,16 +289,15 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       ctx.nectarPct > 14 ||
       ctx.seedsPct > 14 ||
       (spec.hasFungusGarden && ctx.fungusBiomassPct > 16);
-    if (storageChamber && hasColonyFood && dist(ant.x, ant.y, storageChamber.x, storageChamber.y) < 9.5) {
-      if (ant.crop < 0.72) {
-        ant.crop = Math.min(0.82, ant.crop + 0.32 * dt);
-      }
-      if (ant.energy < 0.92) {
-        ant.energy = Math.min(1, ant.energy + 0.25 * dt);
-      }
+    if (
+      storageChamber &&
+      hasColonyFood &&
+      dist3(ant.x, ant.y, ant.z, storageChamber.x, storageChamber.y, storageChamber.z) < 7.5
+    ) {
+      if (ant.crop < 0.72) ant.crop = Math.min(0.82, ant.crop + 0.32 * dt);
+      if (ant.energy < 0.92) ant.energy = Math.min(1, ant.energy + 0.25 * dt);
     }
 
-    // Starvation acceleration when both personal crop and colony reserves are depleted
     const colonyStarving =
       ctx.nectarPct < 12 &&
       ctx.seedsPct < 12 &&
@@ -309,23 +307,35 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       ant.ageHours += dt * 0.45;
     }
 
-    // Natural senescence or starvation death -> spawn corpse for necrophoresis
     if (ant.energy <= 0 || ant.ageHours >= spec.maxLifespanHours) {
       ctx.onAntDied(ant);
       return true;
     }
   }
 
-  // Trophallaxis pause (nose-to-nose liquid food sharing with smooth face-turning)
+  // Trophallaxis pause (face-to-face in 3D)
   if (ant.task === 'trophallaxis') {
     ant.stateTimer -= dt;
     ant.vx = 0;
     ant.vy = 0;
+    ant.vz = 0;
     ant.speedNorm = 0.04;
     ant.mandibleOpen = 0.65 + Math.sin(ant.antennaPhase) * 0.2;
-    const desiredFace = Math.atan2(ant.targetY - ant.y, ant.targetX - ant.x);
-    ant.angle = turnToward(ant.angle, desiredFace, 5.0 * dt);
-    updateSmoothRenderFlip(ant, dt, ctx.terrain);
+    const fx = ant.targetX - ant.x;
+    const fy = ant.targetY - ant.y;
+    const fz = ant.targetZ - ant.z;
+    const fl = Math.hypot(fx, fy, fz);
+    if (fl > 1e-4) {
+      const blend = Math.min(1, dt * 6);
+      ant.dirX += (fx / fl - ant.dirX) * blend;
+      ant.dirY += (fy / fl - ant.dirY) * blend;
+      ant.dirZ += (fz / fl - ant.dirZ) * blend;
+      const dl = Math.hypot(ant.dirX, ant.dirY, ant.dirZ) || 1;
+      ant.dirX /= dl;
+      ant.dirY /= dl;
+      ant.dirZ /= dl;
+    }
+    updateSmoothSurfaceNormal3D(ant, dt, ctx.terrain);
     if (ant.stateTimer <= 0) {
       ant.partnerId = null;
       if (ant.caste === 'major') ant.task = 'patrolling';
@@ -334,70 +344,75 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
     return true;
   }
 
-  // Queen stays regal and firmly grounded on the Royal Chamber floor
+  // Queen paces regally firmly grounded on the 3D Royal Chamber floor
   if (ant.caste === 'queen') {
     const qc = ctx.chambers[0];
     ant.stateTimer -= dt;
     if (ant.stateTimer <= 0) {
-      ant.targetX = qc.x + (ctx.rng() - 0.5) * 10;
-      ant.targetY = ctx.terrain.findFloorY(ant.targetX, qc.y) - 1.45;
+      ant.targetX = clamp(qc.x + (ctx.rng() - 0.5) * 5.5, 3, GRID_W - 4);
+      ant.targetZ = clamp(qc.z + (ctx.rng() - 0.5) * 4.2, 3, GRID_D - 4);
+      ant.targetY = ctx.terrain.findFloorY(ant.targetX, qc.y, ant.targetZ) - 0.38;
       ant.stateTimer = 5 + ctx.rng() * 7;
     }
     const dx = ant.targetX - ant.x;
-    if (Math.abs(dx) > 0.75) {
-      const dir = dx >= 0 ? 1 : -1;
-      const spd = 1.65 * dt;
-      const nx = ant.x + dir * spd;
-      const floorY = ctx.terrain.findFloorY(nx, qc.y);
-      const ny = floorY - 1.45;
-      if (ctx.terrain.isAir(nx, ny)) {
-        const slopeA = Math.atan2(ny - ant.y, nx - ant.x);
-        ant.angle = turnToward(ant.angle, slopeA, 4.0 * dt);
-        const movedDist = Math.hypot(nx - ant.x, ny - ant.y);
+    const dz = ant.targetZ - ant.z;
+    const dXZ = Math.hypot(dx, dz);
+    if (dXZ > 0.6) {
+      const spd = 1.2 * dt;
+      const nx = ant.x + (dx / dXZ) * spd;
+      const nz = ant.z + (dz / dXZ) * spd;
+      const ny = ctx.terrain.findFloorY(nx, qc.y, nz) - 0.38;
+      if (ctx.terrain.isAir(nx, ny, nz)) {
+        const moved = dist3(ant.x, ant.y, ant.z, nx, ny, nz);
+        if (moved > 1e-4) {
+          const blend = Math.min(1, dt * 5);
+          ant.dirX += ((nx - ant.x) / moved - ant.dirX) * blend;
+          ant.dirY += ((ny - ant.y) / moved - ant.dirY) * blend;
+          ant.dirZ += ((nz - ant.z) / moved - ant.dirZ) * blend;
+          const dl = Math.hypot(ant.dirX, ant.dirY, ant.dirZ) || 1;
+          ant.dirX /= dl;
+          ant.dirY /= dl;
+          ant.dirZ /= dl;
+        }
         ant.x = nx;
         ant.y = ny;
-        ant.legPhase += movedDist * 3.8;
+        ant.z = nz;
+        ant.legPhase += moved * 4.2;
         ant.speedNorm = 0.45;
       } else {
         ant.speedNorm = 0.04;
       }
     } else {
-      const restY = ctx.terrain.findFloorY(ant.x, ant.y) - 1.45;
+      const restY = ctx.terrain.findFloorY(ant.x, ant.y, ant.z) - 0.38;
       ant.y += (restY - ant.y) * Math.min(1, dt * 6);
       ant.speedNorm = 0.04;
     }
-    updateSmoothRenderFlip(ant, dt, ctx.terrain);
+    updateSmoothSurfaceNormal3D(ant, dt, ctx.terrain);
     return true;
   }
 
   ant.stateTimer -= dt;
 
-  // Dynamic alarm pheromone detection for Major Soldiers (emergent mobilization)
+  // Dynamic 3D alarm pheromone detection for Major Soldiers
   if (ant.caste === 'major' && ant.task !== 'alarm_response') {
-    const localAlarm = Math.max(
-      ctx.fields.samplePheromone(ant.x, ant.y, 'alarm'),
-      ctx.fields.samplePheromone(ant.x + 3, ant.y, 'alarm'),
-      ctx.fields.samplePheromone(ant.x - 3, ant.y, 'alarm'),
-      ctx.fields.samplePheromone(ant.x, ant.y + 3, 'alarm'),
-      ctx.fields.samplePheromone(ant.x, ant.y - 3, 'alarm')
-    );
-    if (localAlarm > 0.14) {
+    const localAlarm = ctx.fields.samplePheromone(ant.x, ant.y, ant.z, 'alarm');
+    if (localAlarm > 0.12) {
       ant.task = 'alarm_response';
       ant.stateTimer = 7.5;
       ant.mandibleOpen = 1;
-      const gradAngle = ctx.fields.sampleGradientAngle(ant.x, ant.y, 'alarm', 3.5, 0.04);
-      if (gradAngle !== null) {
-        ant.targetX = clamp(ant.x + Math.cos(gradAngle) * 18, 8, GRID_W - 8);
-        ant.targetY = clamp(ant.y + Math.sin(gradAngle) * 18, SURFACE_BASE_Y - 2, GRID_H - 8);
+      if (ctx.fields.sampleGradient3D(ant.x, ant.y, ant.z, 'alarm', alarmGradTmp, 3.0, 0.035)) {
+        ant.targetX = clamp(ant.x + alarmGradTmp.dx * 12, 4, GRID_W - 4);
+        ant.targetY = clamp(ant.y + alarmGradTmp.dy * 12, SURFACE_BASE_Y - 1, GRID_H - 4);
+        ant.targetZ = clamp(ant.z + alarmGradTmp.dz * 12, 4, GRID_D - 4);
       }
-      ant.logMessage = 'Detected diffusing alarm pheromone plume; mobilizing to defend!';
+      ant.logMessage = 'Detected diffusing 3D alarm pheromone plume; mobilizing to defend!';
     }
   }
 
   // --- TASK STATE MACHINE ---
   if (ant.task === 'foraging') {
     for (const drop of ctx.foodDrops) {
-      if (drop.amount > 0 && dist(ant.x, ant.y, drop.x, drop.y) < 4.5) {
+      if (drop.amount > 0 && dist3(ant.x, ant.y, ant.z, drop.x, drop.y, drop.z) < 3.6) {
         drop.amount = Math.max(0, drop.amount - 2);
         ant.carrying = drop.kind;
         ant.crop = Math.min(1, ant.crop + 0.55);
@@ -410,7 +425,8 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
             : ctx.chambers[2] || ctx.chambers[0];
         ant.targetX = dest.x;
         ant.targetY = dest.y;
-        ant.logMessage = `Hauling harvested ${drop.kind} along pheromone trail to ${dest.name}.`;
+        ant.targetZ = dest.z;
+        ant.logMessage = `Hauling harvested ${drop.kind} along 3D pheromone trail to ${dest.name}.`;
         break;
       }
     }
@@ -422,9 +438,9 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       ant.carrying === 'leaf' && spec.hasFungusGarden
         ? ctx.chambers.find((c) => c.kind === 'fungus') || ctx.chambers[2]
         : ctx.chambers[2] || ctx.chambers[0];
-    ctx.fields.depositPheromone(ant.x, ant.y, 'food', 0.36 * dt * 8);
+    ctx.fields.depositPheromone(ant.x, ant.y, ant.z, 'food', 0.36 * dt * 8);
 
-    if (dist(ant.x, ant.y, dest.x, dest.y) < 7.5) {
+    if (dist3(ant.x, ant.y, ant.z, dest.x, dest.y, dest.z) < 5.5) {
       if (
         ant.carrying === 'honeydew' ||
         ant.carrying === 'seed' ||
@@ -437,10 +453,13 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       assignWorkerTask(ant, ctx);
     }
   } else if (ant.task === 'carrying_soil') {
-    const entX = ctx.nav.findNearestEntranceX(ant.x);
-    const entY = ctx.terrain.getSurfaceY(entX) - 0.7;
-    if (ant.y <= ctx.terrain.getSurfaceY(ant.x) + 0.6 || dist(ant.x, ant.y, entX, entY) < 4.8) {
-      ctx.onDepositSoilMound(entX);
+    const ent = ctx.nav.findNearestEntrance(ant.x, ant.z);
+    const entY = ctx.terrain.getSurfaceY(ent.x, ent.z) - 0.5;
+    if (
+      ant.y <= ctx.terrain.getSurfaceY(ant.x, ant.z) + 0.55 ||
+      dist3(ant.x, ant.y, ant.z, ent.x, entY, ent.z) < 3.6
+    ) {
+      ctx.onDepositSoilMound(ent.x, ent.z);
       ant.carrying = 'none';
       assignWorkerTask(ant, ctx);
     }
@@ -448,7 +467,10 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
     const compost = ctx.chambers.find((c) => c.kind === 'compost');
     if (ant.carrying === 'none') {
       const targetWaste = ctx.wasteItems.find(
-        (w) => !w.inCompost && w.carriedByAntId === null && dist(ant.x, ant.y, w.x, w.y) < 5.0
+        (w) =>
+          !w.inCompost &&
+          w.carriedByAntId === null &&
+          dist3(ant.x, ant.y, ant.z, w.x, w.y, w.z) < 4.0
       );
       if (targetWaste) {
         targetWaste.carriedByAntId = ant.id;
@@ -457,11 +479,13 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
         if (compost) {
           ant.targetX = compost.x;
           ant.targetY = compost.y;
+          ant.targetZ = compost.z;
           ant.logMessage = `Performing necrophoresis: hauling deceased ant to ${compost.name}.`;
         } else {
-          const entX = ctx.nav.findNearestEntranceX(ant.x);
-          ant.targetX = entX;
-          ant.targetY = ctx.terrain.getSurfaceY(entX) - 0.65;
+          const ent = ctx.nav.findNearestEntrance(ant.x, ant.z);
+          ant.targetX = ent.x;
+          ant.targetZ = ent.z;
+          ant.targetY = ctx.terrain.getSurfaceY(ent.x, ent.z) - 0.5;
           ant.logMessage = 'Carrying organic refuse to exterior surface perimeter.';
         }
       } else if (ant.stateTimer <= 0) {
@@ -471,6 +495,7 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
         if (nextWaste) {
           ant.targetX = nextWaste.x;
           ant.targetY = nextWaste.y;
+          ant.targetZ = nextWaste.z;
         } else {
           assignWorkerTask(ant, ctx);
         }
@@ -478,23 +503,25 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
     } else {
       const carriedWaste = ctx.wasteItems.find((w) => w.carriedByAntId === ant.id);
       if (carriedWaste) {
-        carriedWaste.x = ant.x + Math.cos(ant.angle) * 1.35;
-        carriedWaste.y = ant.y + Math.sin(ant.angle) * 1.35;
-        carriedWaste.z = ant.z;
+        carriedWaste.x = ant.x + ant.dirX * 1.0;
+        carriedWaste.y = ant.y + ant.dirY * 1.0;
+        carriedWaste.z = ant.z + ant.dirZ * 1.0;
       }
       const reachedDest = compost
-        ? dist(ant.x, ant.y, compost.x, compost.y) < 7.5
-        : ant.y <= ctx.terrain.getSurfaceY(ant.x) + 0.8;
+        ? dist3(ant.x, ant.y, ant.z, compost.x, compost.y, compost.z) < 5.5
+        : ant.y <= ctx.terrain.getSurfaceY(ant.x, ant.z) + 0.65;
       if (reachedDest || !carriedWaste) {
         if (carriedWaste) {
           carriedWaste.carriedByAntId = null;
           carriedWaste.inCompost = true;
           if (compost) {
-            carriedWaste.x = compost.x + (ctx.rng() - 0.5) * 8;
-            carriedWaste.y = ctx.terrain.findFloorY(carriedWaste.x, compost.y) - 0.5;
+            carriedWaste.x = clamp(compost.x + (ctx.rng() - 0.5) * 5, 3, GRID_W - 4);
+            carriedWaste.z = clamp(compost.z + (ctx.rng() - 0.5) * 5, 3, GRID_D - 4);
+            carriedWaste.y = ctx.terrain.findFloorY(carriedWaste.x, compost.y, carriedWaste.z) - 0.4;
           } else {
-            carriedWaste.x = clamp(ant.x + (ctx.rng() - 0.5) * 6, 8, GRID_W - 8);
-            carriedWaste.y = ctx.terrain.getSurfaceY(carriedWaste.x) - 0.45;
+            carriedWaste.x = clamp(ant.x + (ctx.rng() - 0.5) * 4, 4, GRID_W - 4);
+            carriedWaste.z = clamp(ant.z + (ctx.rng() - 0.5) * 4, 4, GRID_D - 4);
+            carriedWaste.y = ctx.terrain.getSurfaceY(carriedWaste.x, carriedWaste.z) - 0.35;
           }
         }
         ant.carrying = 'none';
@@ -506,7 +533,7 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
     let destChamber = fallbackNursery;
     let bestD = Infinity;
     for (const c of ctx.chambers) {
-      const d = dist(ant.targetX, ant.targetY, c.x, c.y);
+      const d = dist3(ant.targetX, ant.targetY, ant.targetZ, c.x, c.y, c.z);
       if (d < bestD) {
         bestD = d;
         destChamber = c;
@@ -514,15 +541,16 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
     }
     const carried = ctx.brood.find((b) => b.carriedByAntId === ant.id);
     if (carried) {
-      carried.x = ant.x + Math.cos(ant.angle) * 1.4;
-      carried.y = ant.y + Math.sin(ant.angle) * 1.4;
-      carried.z = ant.z;
+      carried.x = ant.x + ant.dirX * 1.0;
+      carried.y = ant.y + ant.dirY * 1.0;
+      carried.z = ant.z + ant.dirZ * 1.0;
     }
-    if (dist(ant.x, ant.y, destChamber.x, destChamber.y) < 7.5 || !carried) {
+    if (dist3(ant.x, ant.y, ant.z, destChamber.x, destChamber.y, destChamber.z) < 5.5 || !carried) {
       if (carried) {
         carried.carriedByAntId = null;
-        carried.x = destChamber.x + (ctx.rng() - 0.5) * 9;
-        carried.y = ctx.terrain.findFloorY(carried.x, destChamber.y) - 0.55;
+        carried.x = clamp(destChamber.x + (ctx.rng() - 0.5) * 5, 3, GRID_W - 4);
+        carried.z = clamp(destChamber.z + (ctx.rng() - 0.5) * 5, 3, GRID_D - 4);
+        carried.y = ctx.terrain.findFloorY(carried.x, destChamber.y, carried.z) - 0.4;
       }
       ant.carrying = 'none';
       assignWorkerTask(ant, ctx);
@@ -531,9 +559,9 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
     const nursery = ctx.chambers[1] || ctx.chambers[0];
     if (ant.carrying === 'none') {
       const candidate = ctx.brood.find((b) => {
-        if (b.carriedByAntId !== null || dist(ant.x, ant.y, b.x, b.y) >= 4.8) return false;
+        if (b.carriedByAntId !== null || dist3(ant.x, ant.y, ant.z, b.x, b.y, b.z) >= 3.8) return false;
         const ideal = selectThermoregulationChamber(b, ctx.chambers, ctx.fields, ctx.temperatureC);
-        return ideal !== null && dist(b.x, b.y, ideal.x, ideal.y) > 16;
+        return ideal !== null && dist3(b.x, b.y, b.z, ideal.x, ideal.y, ideal.z) > 11;
       });
       if (candidate) {
         const ideal =
@@ -544,8 +572,9 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
         ant.task = 'carrying_brood';
         ant.targetX = ideal.x;
         ant.targetY = ideal.y;
+        ant.targetZ = ideal.z;
         ant.logMessage =
-          candidate.stage === 'pupa' && ideal.y < nursery.y - 10
+          candidate.stage === 'pupa' && ideal.y < nursery.y - 6
             ? `Thermoregulating pupa: moving to warmer upper ${ideal.name}.`
             : `Carrying ${candidate.stage} gently in mandibles to ${ideal.name}.`;
       }
@@ -553,46 +582,49 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
     if (ant.stateTimer <= 0 && ant.task === 'tending_brood') {
       assignWorkerTask(ant, ctx);
     } else if (
-      dist(ant.x, ant.y, ant.targetX, ant.targetY) < 3.4 &&
+      dist3(ant.x, ant.y, ant.z, ant.targetX, ant.targetY, ant.targetZ) < 2.8 &&
       ant.task === 'tending_brood'
     ) {
-      ant.targetX = nursery.x + (ctx.rng() - 0.5) * 10;
-      ant.targetY = ctx.terrain.findFloorY(ant.targetX, nursery.y) - 1.0;
+      ant.targetX = clamp(nursery.x + (ctx.rng() - 0.5) * 6, 3, GRID_W - 4);
+      ant.targetZ = clamp(nursery.z + (ctx.rng() - 0.5) * 6, 3, GRID_D - 4);
+      ant.targetY = ctx.terrain.findFloorY(ant.targetX, nursery.y, ant.targetZ) - 0.8;
     }
   } else if (ant.task === 'tending_fungus') {
     const fungus = ctx.chambers.find((c) => c.kind === 'fungus') || ctx.chambers[0];
-    if (ctx.leafMulchStock > 0 && dist(ant.x, ant.y, fungus.x, fungus.y) < 11) {
+    if (ctx.leafMulchStock > 0 && dist3(ant.x, ant.y, ant.z, fungus.x, fungus.y, fungus.z) < 8) {
       ctx.onMulchLeaf(dt * 0.45);
       ant.mandibleOpen = 0.65;
       ant.logMessage = 'Mulching harvested leaf fragments into living Leucoagaricus mycelium.';
     }
     if (ant.stateTimer <= 0) {
       assignWorkerTask(ant, ctx);
-    } else if (dist(ant.x, ant.y, ant.targetX, ant.targetY) < 3.4) {
-      ant.targetX = fungus.x + (ctx.rng() - 0.5) * 8;
-      ant.targetY = ctx.terrain.findFloorY(ant.targetX, fungus.y) - 1.0;
+    } else if (dist3(ant.x, ant.y, ant.z, ant.targetX, ant.targetY, ant.targetZ) < 2.8) {
+      ant.targetX = clamp(fungus.x + (ctx.rng() - 0.5) * 5, 3, GRID_W - 4);
+      ant.targetZ = clamp(fungus.z + (ctx.rng() - 0.5) * 5, 3, GRID_D - 4);
+      ant.targetY = ctx.terrain.findFloorY(ant.targetX, fungus.y, ant.targetZ) - 0.8;
     }
   } else if (ant.task === 'alarm_response') {
     ant.mandibleOpen = 0.9;
-    if (ant.stateTimer <= 0 || dist(ant.x, ant.y, ant.targetX, ant.targetY) < 5.0) {
+    if (ant.stateTimer <= 0 || dist3(ant.x, ant.y, ant.z, ant.targetX, ant.targetY, ant.targetZ) < 4.0) {
       ant.task = 'patrolling';
       ant.stateTimer = 6;
       ant.logMessage = 'Threat cleared; resuming entrance perimeter patrol.';
     }
   } else if (ant.task === 'patrolling') {
-    if (ant.stateTimer <= 0 || dist(ant.x, ant.y, ant.targetX, ant.targetY) < 5.5) {
-      const cxMid = ctx.nav.findNearestEntranceX(ant.x);
+    if (ant.stateTimer <= 0 || dist3(ant.x, ant.y, ant.z, ant.targetX, ant.targetY, ant.targetZ) < 4.2) {
+      const ent = ctx.nav.findNearestEntrance(ant.x, ant.z);
       const hubs = [
-        { x: cxMid, y: ctx.terrain.getSurfaceY(cxMid) - 0.75 },
-        { x: ctx.chambers[0].x, y: ctx.chambers[0].y },
-        { x: ctx.chambers[1].x, y: ctx.chambers[1].y },
-        { x: ctx.chambers[2].x, y: ctx.chambers[2].y },
+        { x: ent.x, y: ctx.terrain.getSurfaceY(ent.x, ent.z) - 0.55, z: ent.z },
+        { x: ctx.chambers[0].x, y: ctx.chambers[0].y, z: ctx.chambers[0].z },
+        { x: ctx.chambers[1].x, y: ctx.chambers[1].y, z: ctx.chambers[1].z },
+        { x: ctx.chambers[2].x, y: ctx.chambers[2].y, z: ctx.chambers[2].z },
       ];
       const pick = hubs[Math.floor(ctx.rng() * hubs.length)];
-      ant.targetX = pick.x + (ctx.rng() - 0.5) * 4;
-      ant.targetY = pick.y + (ctx.rng() - 0.5) * 2.5;
+      ant.targetX = clamp(pick.x + (ctx.rng() - 0.5) * 3, 3, GRID_W - 4);
+      ant.targetY = pick.y + (ctx.rng() - 0.5) * 1.8;
+      ant.targetZ = clamp(pick.z + (ctx.rng() - 0.5) * 3, 3, GRID_D - 4);
       ant.stateTimer = 7 + ctx.rng() * 9;
-      ant.logMessage = 'Patrolling upper gallery shafts and defending nest perimeter.';
+      ant.logMessage = 'Patrolling 3D gallery shafts and defending nest perimeter.';
     }
   } else if (ant.task === 'digging') {
     if (ant.stateTimer <= 0) {
@@ -603,7 +635,7 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
   return false;
 }
 
-/** Detect nearby face-to-face workers for authentic mouth-to-mouth Trophallaxis via O(1) spatial hash */
+/** Detect nearby face-to-face workers in 3D for authentic mouth-to-mouth Trophallaxis */
 export function checkTrophallaxisEncounters(
   ants: AntEntity[],
   spatialHash: SpatialHash,
@@ -615,113 +647,108 @@ export function checkTrophallaxisEncounters(
   const rawIdx = Math.floor(Math.max(0, elapsedSimSeconds) * 30);
   const startIdx = ((rawIdx % n) + n) % n;
 
-  // 1. Prioritize Queen trophallaxis whenever a well-fed nurse is nearby (O(1) spatial lookup)
   const queen = ants.find((a) => a.caste === 'queen');
   if (queen && queen.crop < 0.88) {
-    const minD2 = 0.8 * 0.8;
-    spatialHash.forEachInRadius(queen.x, queen.y, 5.5, (donor, _dx, _dy, d2) => {
+    let feeder: AntEntity | null = null;
+    spatialHash.forEachInRadius(queen.x, queen.y, queen.z, 4.2, (other) => {
       if (
-        d2 <= minD2 ||
-        donor.caste === 'queen' ||
-        donor.task === 'trophallaxis' ||
-        donor.carrying !== 'none' ||
-        donor.crop < 0.55
+        other.id !== queen.id &&
+        other.caste === 'minor' &&
+        other.task !== 'trophallaxis' &&
+        other.carrying === 'none' &&
+        other.crop >= 0.48 &&
+        other.crop - queen.crop > 0.08
       ) {
-        return false;
+        feeder = other;
+        return true;
       }
-
-      donor.task = 'trophallaxis';
-      donor.partnerId = queen.id;
-      donor.stateTimer = 1.6;
-      donor.targetX = queen.x;
-      donor.targetY = queen.y;
-      donor.vx = 0;
-      donor.vy = 0;
-      donor.mandibleOpen = 0.75;
-      donor.logMessage = 'Feeding the Royal Queen via mouth-to-mouth trophallaxis.';
-
-      const transfer = Math.min(0.24, Math.max(0.08, donor.crop - 0.25));
-      donor.crop = Math.max(0.15, donor.crop - transfer * 0.75);
-      queen.crop = Math.min(1, queen.crop + transfer);
-
-      onExchange({
-        x: (donor.x + queen.x) * 0.5,
-        y: (donor.y + queen.y) * 0.5,
-        z: (donor.z + queen.z) * 0.5,
-        vx: 0,
-        vy: -1.5,
-        vz: 0,
-        life: 0,
-        maxLife: 0.7,
-        color: 0xf59e0b,
-        size: 0.24,
-        kind: 'nectar',
-      });
-      return true;
+      return false;
     });
+    if (feeder) {
+      const f = feeder as AntEntity;
+      const transfer = Math.min(0.28, (f.crop - 0.25) * 0.65);
+      if (transfer > 0.04) {
+        f.crop = Math.max(0.22, f.crop - transfer);
+        queen.crop = Math.min(1, queen.crop + transfer * 1.15);
+        f.task = 'trophallaxis';
+        f.stateTimer = 1.6;
+        f.partnerId = queen.id;
+        f.targetX = queen.x;
+        f.targetY = queen.y;
+        f.targetZ = queen.z;
+        f.logMessage = 'Feeding Royal Queen via mouth-to-mouth trophallaxis!';
+        queen.logMessage = 'Receiving liquid crop nectar from attending nurse.';
+        onExchange({
+          x: (f.x + queen.x) * 0.5,
+          y: (f.y + queen.y) * 0.5 - 0.3,
+          z: (f.z + queen.z) * 0.5,
+          vx: 0,
+          vy: -1.8,
+          vz: 0,
+          life: 0,
+          maxLife: 0.9,
+          color: 0xf59e0b,
+          size: 0.16,
+          kind: 'nectar',
+        });
+        return;
+      }
+    }
   }
 
-  const minPairD2 = 1.2 * 1.2;
-  for (let k = 0; k < 6; k++) {
-    const a = ants[(startIdx + k) % n];
-    if (!a) continue;
-    if (
-      a.caste === 'queen' ||
-      a.task === 'trophallaxis' ||
-      a.carrying !== 'none' ||
-      a.crop < 0.72
-    ) {
-      continue;
-    }
+  for (let offset = 0; offset < 6; offset++) {
+    const a = ants[(startIdx + offset) % n];
+    if (a.caste === 'queen' || a.task === 'trophallaxis' || a.carrying !== 'none') continue;
+    if (a.crop < 0.62) continue;
 
-    spatialHash.forEachInRadius(a.x, a.y, 4.5, (b, _dx, _dy, d2) => {
-      if (d2 <= minPairD2 || b.id === a.id || b.task === 'trophallaxis') return false;
-      if (b.crop > 0.42 && b.caste !== 'queen') return false;
-      if (b.caste === 'queen' && b.crop > 0.85) return false;
+    let partner: AntEntity | null = null;
+    spatialHash.forEachInRadius(a.x, a.y, a.z, 2.8, (b) => {
+      if (
+        b.id !== a.id &&
+        b.caste !== 'queen' &&
+        b.task !== 'trophallaxis' &&
+        b.carrying === 'none' &&
+        a.crop - b.crop >= 0.32
+      ) {
+        partner = b;
+        return true;
+      }
+      return false;
+    });
 
+    if (partner) {
+      const b = partner as AntEntity;
+      const avgCrop = (a.crop + b.crop) * 0.5;
+      a.crop = avgCrop;
+      b.crop = avgCrop;
       a.task = 'trophallaxis';
-      a.partnerId = b.id;
+      b.task = 'trophallaxis';
       a.stateTimer = 1.6;
+      b.stateTimer = 1.6;
+      a.partnerId = b.id;
+      b.partnerId = a.id;
       a.targetX = b.x;
       a.targetY = b.y;
-      a.vx = 0;
-      a.vy = 0;
-      a.mandibleOpen = 0.75;
-      a.logMessage =
-        b.caste === 'queen'
-          ? 'Feeding the Royal Queen via mouth-to-mouth trophallaxis.'
-          : `Sharing liquid crop nectar with nestmate #${b.id} via trophallaxis.`;
-
-      if (b.caste !== 'queen') {
-        b.task = 'trophallaxis';
-        b.partnerId = a.id;
-        b.stateTimer = 1.6;
-        b.targetX = a.x;
-        b.targetY = a.y;
-        b.vx = 0;
-        b.vy = 0;
-        b.mandibleOpen = 0.75;
-        b.logMessage = `Receiving liquid honeydew via trophallaxis from Worker #${a.id}.`;
-      }
-
-      const avg = Math.min(1, (a.crop + b.crop) * 0.52);
-      a.crop = avg;
-      b.crop = Math.min(1, avg + 0.12);
-
+      a.targetZ = b.z;
+      b.targetX = a.x;
+      b.targetY = a.y;
+      b.targetZ = a.z;
+      a.logMessage = `Exchanging liquid crop nectar via trophallaxis with #${b.id}.`;
+      b.logMessage = `Receiving liquid crop nectar via trophallaxis from #${a.id}.`;
       onExchange({
         x: (a.x + b.x) * 0.5,
-        y: (a.y + b.y) * 0.5,
+        y: (a.y + b.y) * 0.5 - 0.3,
         z: (a.z + b.z) * 0.5,
         vx: 0,
-        vy: -1.5,
+        vy: -1.8,
         vz: 0,
         life: 0,
-        maxLife: 0.7,
+        maxLife: 0.85,
         color: 0xf59e0b,
-        size: 0.22,
+        size: 0.14,
         kind: 'nectar',
       });
-      return true;
-    });
+      break;
+    }
   }
 }

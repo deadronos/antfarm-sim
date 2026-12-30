@@ -1,11 +1,18 @@
 import { SpeciesConfig, SpeciesId, SubstrateConfig, SubstrateId } from './types';
 
-export const GRID_W = 180;
-export const GRID_H = 120;
-export const SURFACE_BASE_Y = 22;
-export const TERRARIUM_WIDTH_CM = 45;
-export const TERRARIUM_HEIGHT_CM = 30;
-export const TERRARIUM_DEPTH_CM = 10;
+export const GRID_W = 84;
+export const GRID_H = 64;
+export const GRID_D = 60;
+export const SURFACE_BASE_Y = 12;
+
+/** Half-resolution 3D grid dimensions for fast 3D pheromone diffusion & 3D BFS flow fields */
+export const FIELD_W = 42;
+export const FIELD_H = 32;
+export const FIELD_D = 30;
+
+export const TERRARIUM_WIDTH_CM = 35;
+export const TERRARIUM_HEIGHT_CM = 26.5;
+export const TERRARIUM_DEPTH_CM = 25;
 
 export const SPECIES_LIST: SpeciesConfig[] = [
   {
