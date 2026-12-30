@@ -229,31 +229,38 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     })
   );
 
-  // Front and back panes
+  // Front and back panes (cleanly separated from soil caps & Fresnel sheen with strict renderOrder)
   const fbGlassGeo = track(new THREE.PlaneGeometry(WORLD_W, WORLD_H));
   const frontGlass = new THREE.Mesh(fbGlassGeo, glassMat);
-  frontGlass.position.set(0, 0, WORLD_D / 2 + 0.01);
+  frontGlass.position.set(0, 0, WORLD_D / 2 + 0.032);
+  frontGlass.renderOrder = 15;
   const frontFresnel = new THREE.Mesh(fbGlassGeo, glassFresnelMat);
-  frontFresnel.position.set(0, 0, WORLD_D / 2 + 0.014);
+  frontFresnel.position.set(0, 0, WORLD_D / 2 + 0.052);
+  frontFresnel.renderOrder = 16;
   const backGlass = new THREE.Mesh(fbGlassGeo, glassMat);
-  backGlass.position.set(0, 0, -WORLD_D / 2 - 0.01);
+  backGlass.position.set(0, 0, -WORLD_D / 2 - 0.032);
   backGlass.rotation.y = Math.PI;
+  backGlass.renderOrder = 15;
   group.add(frontGlass, frontFresnel, backGlass);
 
   // Side panes
   const lrGlassGeo = track(new THREE.PlaneGeometry(WORLD_D, WORLD_H));
   const leftGlass = new THREE.Mesh(lrGlassGeo, glassMat);
-  leftGlass.position.set(-WORLD_W / 2 - 0.01, 0, 0);
+  leftGlass.position.set(-WORLD_W / 2 - 0.032, 0, 0);
   leftGlass.rotation.y = -Math.PI / 2;
+  leftGlass.renderOrder = 15;
   const leftFresnel = new THREE.Mesh(lrGlassGeo, glassFresnelMat);
-  leftFresnel.position.set(-WORLD_W / 2 - 0.014, 0, 0);
+  leftFresnel.position.set(-WORLD_W / 2 - 0.052, 0, 0);
   leftFresnel.rotation.y = -Math.PI / 2;
+  leftFresnel.renderOrder = 16;
   const rightGlass = new THREE.Mesh(lrGlassGeo, glassMat);
-  rightGlass.position.set(WORLD_W / 2 + 0.01, 0, 0);
+  rightGlass.position.set(WORLD_W / 2 + 0.032, 0, 0);
   rightGlass.rotation.y = Math.PI / 2;
+  rightGlass.renderOrder = 15;
   const rightFresnel = new THREE.Mesh(lrGlassGeo, glassFresnelMat);
-  rightFresnel.position.set(WORLD_W / 2 + 0.014, 0, 0);
+  rightFresnel.position.set(WORLD_W / 2 + 0.052, 0, 0);
   rightFresnel.rotation.y = Math.PI / 2;
+  rightFresnel.renderOrder = 16;
   group.add(leftGlass, leftFresnel, rightGlass, rightFresnel);
 
   // Fine upper-corner condensation mist texture (visible when humidity > 85% RH)
@@ -325,7 +332,8 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     })
   );
   const condensationMesh = new THREE.Mesh(fbGlassGeo, condensationMat);
-  condensationMesh.position.set(0, 0, WORLD_D / 2 + 0.004);
+  condensationMesh.position.set(0, 0, WORLD_D / 2 + 0.014);
+  condensationMesh.renderOrder = 14;
   condensationMesh.visible = false;
   group.add(condensationMesh);
 
@@ -386,7 +394,8 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     })
   );
   const rulerMesh = new THREE.Mesh(track(new THREE.PlaneGeometry(1.15, WORLD_H)), rulerMat);
-  rulerMesh.position.set(WORLD_W / 2 - 0.62, 0, WORLD_D / 2 + 0.025);
+  rulerMesh.position.set(WORLD_W / 2 - 0.62, 0, WORLD_D / 2 + 0.068);
+  rulerMesh.renderOrder = 17;
   group.add(rulerMesh);
 
   // --- 3. BOTANICAL SURFACE DIORAMA (Velvet moss + sculpted GLB ferns, driftwood, quartz stones) ---
