@@ -7,11 +7,13 @@ import {
 } from './AntBehavior';
 import { LocomotionContext, stepAntLocomotion } from './AntLocomotion';
 import { BroodSystem } from './BroodSystem';
+import { findChamberByKind } from './chambers';
 import { GRID_D, GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP, SURFACE_BASE_Y } from './config';
 import { FieldSystem } from './FieldSystem';
 import { clamp, dist3 } from './math';
 import { NavFlowFields } from './NavFlowFields';
 import { createDefaultSeed, createMulberry32, StatefulRngFn } from './prng';
+import { buildColonySnapshot } from './snapshotBuilder';
 import { SpatialHash } from './SpatialHash';
 import { Pebble, TerrainGrid } from './TerrainGrid';
 import {
@@ -336,7 +338,13 @@ export class AntColonyEngine {
   }
 
   private seedColony(demoMode: boolean): void {
-    const [queenChamber, nurseryChamber, granaryChamber, deepChamber] = this.chambers;
+    const queenChamber = findChamberByKind(this.chambers, 'queen', 0)!;
+    const nurseryChamber = findChamberByKind(this.chambers, 'nursery', 1) ?? queenChamber;
+    const granaryChamber = findChamberByKind(this.chambers, 'granary', 2) ?? queenChamber;
+    const deepChamber =
+      findChamberByKind(this.chambers, 'fungus') ??
+      findChamberByKind(this.chambers, 'compost', 3) ??
+      queenChamber;
     const spec = SPECIES_MAP[this.speciesId];
     const behaviorCtx = this.createBehaviorContext();
 
@@ -749,8 +757,8 @@ export class AntColonyEngine {
         2.2
       );
 
-      const qc = this.chambers[0];
-      const nc = this.chambers[1];
+      const qc = findChamberByKind(this.chambers, 'queen', 0);
+      const nc = findChamberByKind(this.chambers, 'nursery', 1);
       if (
         (qc && dist3(clampedX, clampedY, clampedZ, qc.x, qc.y, qc.z) < 12) ||
         (nc && dist3(clampedX, clampedY, clampedZ, nc.x, nc.y, nc.z) < 11)
@@ -1019,7 +1027,7 @@ export class AntColonyEngine {
     );
     this.deathLogCooldown = Math.max(0, this.deathLogCooldown - dt);
 
-    // Periodic cavity-aware 2D pheromone diffusion + soil-only moisture percolation
+    // Periodic cavity-aware 3D pheromone diffusion + soil-only moisture percolation
     this.fieldTickTimer += dt;
     if (this.fieldTickTimer >= 0.3) {
       this.fieldTickTimer = 0;
@@ -1198,77 +1206,6 @@ export class AntColonyEngine {
   }
 
   public getSnapshot(): ColonySnapshot {
-    let minorCount = 0;
-    let majorCount = 0;
-    let callowCount = 0;
-    const roleCounts: Record<AntRole, number> = {
-      queen: 0,
-      forager: 0,
-      excavator: 0,
-      nurse: 0,
-      soldier: 0,
-    };
-
-    for (const ant of this.ants) {
-      roleCounts[ant.role]++;
-      if (ant.caste === 'minor') minorCount++;
-      else if (ant.caste === 'major') majorCount++;
-      if (ant.sclerotization < 0.8) callowCount++;
-    }
-
-    const { eggCount, larvaCount, pupaCount, nextEclosionHours } = this.broodSystem.getStats();
-    const selectedAnt =
-      this.ants.find((a) => a.id === this.selectedAntId) || this.ants[1] || this.ants[0] || null;
-
-    const healthStatus: ColonySnapshot['healthStatus'] =
-      this.alarmLevel > 0.25
-        ? 'Alert'
-        : this.moisturePct < 38
-          ? 'Thirsty'
-          : this.nectarPct < 25
-            ? 'Hungry'
-            : 'Thriving';
-
-    return {
-      colonyName: this.colonyName,
-      speciesId: this.speciesId,
-      substrateId: this.substrateId,
-      seed: this.seed,
-      focus: this.focus,
-      heatingPad: this.heatingPad,
-      population: this.ants.length + this.broodSystem.brood.length,
-      adultCount: this.ants.length,
-      minorCount,
-      majorCount,
-      callowCount,
-      broodCount: this.broodSystem.brood.length,
-      eggCount,
-      larvaCount,
-      pupaCount,
-      growthPerWeek: this.growthPerWeek,
-      queenVitality: Math.round(this.queenVitality),
-      nextEclosionHours,
-      nectarPct: Math.round(this.nectarPct),
-      nectarMg: Math.round(this.nectarPct * 3.7),
-      seedsPct: Math.round(this.seedsPct),
-      seedsMg: Math.round(this.seedsPct * 2.7),
-      proteinPct: Math.round(this.proteinPct),
-      proteinMg: Math.round(this.proteinPct * 2.1),
-      fungusBiomassPct: Math.round(this.fungusBiomassPct),
-      moisturePct: Math.round(this.moisturePct),
-      temperatureC: this.temperatureC,
-      excavatedCm3: Math.round(this.terrain.excavatedCells * 0.035),
-      trophallaxisEvents: this.trophallaxisEvents,
-      day: this.day,
-      hour: Math.floor(this.timeOfDayHours) % 24,
-      minute: Math.floor((this.timeOfDayHours % 1) * 60),
-      timeOfDayHours: this.timeOfDayHours,
-      healthStatus,
-      chambers: [...this.chambers],
-      fieldLog: [...this.fieldLog],
-      history: [...this.history],
-      selectedAnt: selectedAnt ? { ...selectedAnt } : null,
-      roleCounts,
-    };
+    return buildColonySnapshot(this);
   }
 }

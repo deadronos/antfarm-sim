@@ -96,9 +96,6 @@ export interface AntEntity {
   normX: number;
   normY: number;
   normZ: number;
-  renderFlip: number;
-  surfaceNormalAngle: number;
-  wallRoll: number;
   wallSlideDir: number;
   stuckTimer: number;
   anchorX: number;

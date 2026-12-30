@@ -1,4 +1,5 @@
 import { updateSmoothSurfaceNormal3D } from './AntLocomotion';
+import { findChamberByKind } from './chambers';
 import { GRID_D, GRID_H, GRID_W, SPECIES_MAP, SURFACE_BASE_Y } from './config';
 import { FieldSystem } from './FieldSystem';
 import { clamp, dist3 } from './math';
@@ -65,7 +66,8 @@ export function selectThermoregulationChamber(
   fields: FieldSystem,
   temperatureC: number
 ): Chamber | null {
-  const nursery = chambers.find((c) => c.kind === 'nursery') || chambers[1] || chambers[0];
+  const nursery =
+    findChamberByKind(chambers, 'nursery', 1) ?? findChamberByKind(chambers, 'queen', 0);
   if (!nursery) return null;
 
   if (brood.stage === 'pupa' && temperatureC >= 23.4) {
@@ -122,9 +124,6 @@ export function createAnt(
     normX: 0,
     normY: -1,
     normZ: 0,
-    renderFlip: 1,
-    surfaceNormalAngle: -Math.PI * 0.5,
-    wallRoll: 0.35,
     wallSlideDir: rng() < 0.5 ? 1 : -1,
     stuckTimer: 0,
     anchorX: x,
@@ -200,8 +199,8 @@ export function assignWorkerTask(ant: AntEntity, ctx: BehaviorContext): void {
     ant.logMessage = `Expanding 3D subterranean gallery near ${chamber.name}.`;
   } else {
     ant.role = 'nurse';
-    const queenChamber = ctx.chambers[0];
-    const nursery = ctx.chambers[1] || queenChamber;
+    const queenChamber = findChamberByKind(ctx.chambers, 'queen', 0)!;
+    const nursery = findChamberByKind(ctx.chambers, 'nursery', 1) ?? queenChamber;
     const strayEgg = ctx.brood.find(
       (b) =>
         b.carriedByAntId === null &&
@@ -283,8 +282,8 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
 
     const storageChamber =
       (spec.hasFungusGarden
-        ? ctx.chambers.find((c) => c.kind === 'fungus')
-        : ctx.chambers.find((c) => c.kind === 'granary')) || ctx.chambers[2];
+        ? findChamberByKind(ctx.chambers, 'fungus')
+        : findChamberByKind(ctx.chambers, 'granary')) ?? findChamberByKind(ctx.chambers, 'granary', 2);
     const hasColonyFood =
       ctx.nectarPct > 14 ||
       ctx.seedsPct > 14 ||
@@ -346,7 +345,8 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
 
   // Queen paces regally firmly grounded on the 3D Royal Chamber floor
   if (ant.caste === 'queen') {
-    const qc = ctx.chambers[0];
+    const qc = findChamberByKind(ctx.chambers, 'queen', 0);
+    if (!qc) return true;
     ant.stateTimer -= dt;
     if (ant.stateTimer <= 0) {
       ant.targetX = clamp(qc.x + (ctx.rng() - 0.5) * 5.5, 3, GRID_W - 4);
@@ -419,10 +419,12 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
         ant.energy = Math.min(1, ant.energy + 0.22);
         ant.mandibleOpen = 0.8;
         ant.task = 'returning_food';
+        const granary =
+          findChamberByKind(ctx.chambers, 'granary', 2) ?? findChamberByKind(ctx.chambers, 'queen', 0)!;
         const dest =
           drop.kind === 'leaf' && spec.hasFungusGarden
-            ? ctx.chambers.find((c) => c.kind === 'fungus') || ctx.chambers[2]
-            : ctx.chambers[2] || ctx.chambers[0];
+            ? findChamberByKind(ctx.chambers, 'fungus') ?? granary
+            : granary;
         ant.targetX = dest.x;
         ant.targetY = dest.y;
         ant.targetZ = dest.z;
@@ -434,10 +436,12 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       assignWorkerTask(ant, ctx);
     }
   } else if (ant.task === 'returning_food') {
+    const granary =
+      findChamberByKind(ctx.chambers, 'granary', 2) ?? findChamberByKind(ctx.chambers, 'queen', 0)!;
     const dest =
       ant.carrying === 'leaf' && spec.hasFungusGarden
-        ? ctx.chambers.find((c) => c.kind === 'fungus') || ctx.chambers[2]
-        : ctx.chambers[2] || ctx.chambers[0];
+        ? findChamberByKind(ctx.chambers, 'fungus') ?? granary
+        : granary;
     ctx.fields.depositPheromone(ant.x, ant.y, ant.z, 'food', 0.36 * dt * 8);
 
     if (dist3(ant.x, ant.y, ant.z, dest.x, dest.y, dest.z) < 5.5) {
@@ -529,7 +533,8 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       }
     }
   } else if (ant.task === 'carrying_brood') {
-    const fallbackNursery = ctx.chambers[1] || ctx.chambers[0];
+    const fallbackNursery =
+      findChamberByKind(ctx.chambers, 'nursery', 1) ?? findChamberByKind(ctx.chambers, 'queen', 0)!;
     let destChamber = fallbackNursery;
     let bestD = Infinity;
     for (const c of ctx.chambers) {
@@ -556,7 +561,8 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       assignWorkerTask(ant, ctx);
     }
   } else if (ant.task === 'tending_brood') {
-    const nursery = ctx.chambers[1] || ctx.chambers[0];
+    const nursery =
+      findChamberByKind(ctx.chambers, 'nursery', 1) ?? findChamberByKind(ctx.chambers, 'queen', 0)!;
     if (ant.carrying === 'none') {
       const candidate = ctx.brood.find((b) => {
         if (b.carriedByAntId !== null || dist3(ant.x, ant.y, ant.z, b.x, b.y, b.z) >= 3.8) return false;
@@ -590,7 +596,8 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
       ant.targetY = ctx.terrain.findFloorY(ant.targetX, nursery.y, ant.targetZ) - 0.8;
     }
   } else if (ant.task === 'tending_fungus') {
-    const fungus = ctx.chambers.find((c) => c.kind === 'fungus') || ctx.chambers[0];
+    const fungus =
+      findChamberByKind(ctx.chambers, 'fungus') ?? findChamberByKind(ctx.chambers, 'queen', 0)!;
     if (ctx.leafMulchStock > 0 && dist3(ant.x, ant.y, ant.z, fungus.x, fungus.y, fungus.z) < 8) {
       ctx.onMulchLeaf(dt * 0.45);
       ant.mandibleOpen = 0.65;
@@ -613,12 +620,15 @@ export function stepAntBehavior(ant: AntEntity, dt: number, ctx: BehaviorContext
   } else if (ant.task === 'patrolling') {
     if (ant.stateTimer <= 0 || dist3(ant.x, ant.y, ant.z, ant.targetX, ant.targetY, ant.targetZ) < 4.2) {
       const ent = ctx.nav.findNearestEntrance(ant.x, ant.z);
-      const hubs = [
+      const queenHub = findChamberByKind(ctx.chambers, 'queen', 0);
+      const nurseryHub = findChamberByKind(ctx.chambers, 'nursery', 1);
+      const granaryHub = findChamberByKind(ctx.chambers, 'granary', 2);
+      const hubs: Array<{ x: number; y: number; z: number }> = [
         { x: ent.x, y: ctx.terrain.getSurfaceY(ent.x, ent.z) - 0.55, z: ent.z },
-        { x: ctx.chambers[0].x, y: ctx.chambers[0].y, z: ctx.chambers[0].z },
-        { x: ctx.chambers[1].x, y: ctx.chambers[1].y, z: ctx.chambers[1].z },
-        { x: ctx.chambers[2].x, y: ctx.chambers[2].y, z: ctx.chambers[2].z },
       ];
+      if (queenHub) hubs.push({ x: queenHub.x, y: queenHub.y, z: queenHub.z });
+      if (nurseryHub) hubs.push({ x: nurseryHub.x, y: nurseryHub.y, z: nurseryHub.z });
+      if (granaryHub) hubs.push({ x: granaryHub.x, y: granaryHub.y, z: granaryHub.z });
       const pick = hubs[Math.floor(ctx.rng() * hubs.length)];
       ant.targetX = clamp(pick.x + (ctx.rng() - 0.5) * 3, 3, GRID_W - 4);
       ant.targetY = pick.y + (ctx.rng() - 0.5) * 1.8;
