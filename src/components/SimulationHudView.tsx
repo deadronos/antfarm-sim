@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { labAudio } from '../audio/labAudio';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { GRID_D, GRID_W, SPECIES_MAP } from '../sim/config';
@@ -59,8 +59,50 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
   const [announcement, setAnnouncement] = useState('');
   const lastActiveSpeedRef = useRef<SimSpeed>(speed > 0 ? speed : 1);
 
-  const milestones = useMemo(() => evaluateMilestones(snapshot), [snapshot]);
-  const completedMilestones = milestones.filter((m) => m.completed).length;
+  const {
+    speciesId,
+    population,
+    trophallaxisEvents,
+    chambers,
+    excavatedCm3,
+    moisturePct,
+    queenVitality,
+    fungusBiomassPct,
+    nectarPct,
+  } = snapshot;
+  const chamberCount = chambers.length;
+
+  const milestones = useMemo(
+    () =>
+      evaluateMilestones({
+        speciesId,
+        population,
+        trophallaxisEvents,
+        chambers: { length: chamberCount },
+        excavatedCm3,
+        moisturePct,
+        queenVitality,
+        fungusBiomassPct,
+        nectarPct,
+      } as ColonySnapshot),
+    [
+      speciesId,
+      population,
+      trophallaxisEvents,
+      chamberCount,
+      excavatedCm3,
+      moisturePct,
+      queenVitality,
+      fungusBiomassPct,
+      nectarPct,
+    ]
+  );
+  const completedMilestones = useMemo(
+    () => milestones.filter((m) => m.completed).length,
+    [milestones]
+  );
+
+  const handleExitFollow = useCallback(() => setCameraPreset('diorama'), []);
 
   useEffect(() => {
     if (speed > 0) {
@@ -240,7 +282,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           xrayEarth={xrayEarth}
           tapGlassNonce={tapGlassNonce}
           onInteract={onForceRefresh}
-          onExitFollow={() => setCameraPreset('diorama')}
+          onExitFollow={handleExitFollow}
         />
 
         {/* Subtle Top-Center Contextual Hint Pill + Active Overlay Legend */}

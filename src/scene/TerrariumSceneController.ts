@@ -133,6 +133,7 @@ export class TerrariumSceneController {
   private readonly pointerNdc = new THREE.Vector2();
   private readonly activePointers = new Set<number>();
   private isCarving = false;
+  private windowMoveAttached = false;
   private tapShake = 0;
   private reducedMotion = false;
   private readonly reducedMotionQuery: MediaQueryList | null;
@@ -141,6 +142,7 @@ export class TerrariumSceneController {
   private lastTerrainVersion = -1;
   private lastSoilRebuildMs = -Infinity;
   private soilRebuildImmediate = true;
+  private grainsSyncedOnce = false;
 
   // Loop & scratch objects (zero-alloc animation loop)
   private readonly dummy = new THREE.Object3D();
@@ -475,8 +477,8 @@ export class TerrariumSceneController {
 
     // Pointer & resize listeners
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.addEventListener('pointerleave', this.handlePointerLeave);
-    window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('pointercancel', this.handlePointerUp);
 
@@ -495,10 +497,16 @@ export class TerrariumSceneController {
   }
 
   public updateState(next: TerrariumSceneState): void {
+    const engineChanged = next.engine !== this.state.engine;
     const sliceChanged =
       next.cutawaySlice !== this.state.cutawaySlice || next.xrayEarth !== this.state.xrayEarth;
     this.state = { ...next };
-    if (sliceChanged) {
+    if (engineChanged) {
+      this.grainsSyncedOnce = false;
+      this.soilRebuildImmediate = true;
+      this.lastTerrainVersion = -1;
+    }
+    if (sliceChanged || engineChanged) {
       this.volumetricSoil.setCutaway(next.cutawaySlice, next.xrayEarth, next.engine);
       const cutWorldZ =
         next.cutawaySlice >= 0.992 ? WORLD_D * 0.48 : (next.cutawaySlice - 0.5) * WORLD_D;
@@ -540,8 +548,9 @@ export class TerrariumSceneController {
     this.reducedMotionQuery?.removeEventListener('change', this.handleReducedMotionChange);
     this.controls.removeEventListener('start', this.onControlStart);
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
-    window.removeEventListener('pointermove', this.handlePointerMove);
+    this.detachCarvingMoveListener();
     window.removeEventListener('pointerup', this.handlePointerUp);
     window.removeEventListener('pointercancel', this.handlePointerUp);
     this.controls.dispose();
@@ -793,6 +802,18 @@ export class TerrariumSceneController {
     return false;
   }
 
+  private attachCarvingMoveListener(): void {
+    if (this.windowMoveAttached) return;
+    window.addEventListener('pointermove', this.handlePointerMove);
+    this.windowMoveAttached = true;
+  }
+
+  private detachCarvingMoveListener(): void {
+    if (!this.windowMoveAttached) return;
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    this.windowMoveAttached = false;
+  }
+
   private readonly handlePointerDown = (e: PointerEvent): void => {
     if (this.state.previewMode) return;
 
@@ -800,6 +821,7 @@ export class TerrariumSceneController {
       this.activePointers.add(e.pointerId);
       if (this.activePointers.size >= 2) {
         this.isCarving = false;
+        this.detachCarvingMoveListener();
         this.controls.enabled = true;
         this.reticleMesh.visible = false;
         return;
@@ -816,6 +838,7 @@ export class TerrariumSceneController {
     if (activeTool === 'dig') {
       this.controls.enabled = false;
       this.isCarving = true;
+      this.attachCarvingMoveListener();
       this.soilRebuildImmediate = true;
       if (digBrush === 'fill') {
         engine.packSoilAt(hit.gx, hit.gy, 3.2, hit.gz);
@@ -844,6 +867,13 @@ export class TerrariumSceneController {
 
   private readonly handlePointerMove = (e: PointerEvent): void => {
     if (this.state.previewMode) return;
+    if (this.isCarving && e.currentTarget === this.renderer.domElement) return;
+    if (!this.isCarving && e.target !== this.renderer.domElement) return;
+    if (this.state.activeTool === 'inspect' && !this.isCarving) {
+      if (this.reticleMesh.visible) this.reticleMesh.visible = false;
+      return;
+    }
+
     const hit = this.getHitPoint(e.clientX, e.clientY);
 
     if (hit && this.state.activeTool !== 'inspect') {
@@ -896,6 +926,7 @@ export class TerrariumSceneController {
     }
     if (this.isCarving || this.activePointers.size === 0) {
       this.isCarving = false;
+      this.detachCarvingMoveListener();
       this.controls.enabled = true;
     }
   };
@@ -980,9 +1011,11 @@ export class TerrariumSceneController {
 
     // 2. Rebuild dirty 3D Marching Cubes chunks (~12 Hz throttle, immediate on user sculpt/overlay switch)
     const overlayChanged = ovMode !== this.lastOverlayMode;
+    const moistureCapsDue = this.volumetricSoil.hasPendingMoistureCaps(now);
     const soilNeedsRebuild =
       eng.soilDirty ||
       eng.moistureDirty ||
+      moistureCapsDue ||
       overlayChanged ||
       this.lastSubstrate !== eng.substrateId ||
       this.lastTerrainVersion !== eng.terrainVersion;
@@ -991,6 +1024,7 @@ export class TerrariumSceneController {
       soilNeedsRebuild &&
       (this.soilRebuildImmediate ||
         overlayChanged ||
+        moistureCapsDue ||
         this.lastSubstrate !== eng.substrateId ||
         this.isCarving ||
         now - this.lastSoilRebuildMs >= 85)
@@ -1001,7 +1035,13 @@ export class TerrariumSceneController {
         this.lastSubstrate !== eng.substrateId ||
         overlayChanged ||
         this.lastTerrainVersion === -1;
-      this.volumetricSoil.syncFromEngine(eng, forceAll, ovMode);
+      this.volumetricSoil.syncFromEngine(
+        eng,
+        forceAll,
+        ovMode,
+        now,
+        this.soilRebuildImmediate
+      );
       if (this.lastSubstrate !== eng.substrateId || eng.surfaceDirty || forceAll) {
         this.enclosure.updateSurfaceProps(eng);
       }
@@ -1012,8 +1052,11 @@ export class TerrariumSceneController {
       this.soilRebuildImmediate = false;
     }
 
-    // 2b. Sync 4,200 fine physically-simulated 3D sand grains to GPU
-    this.volumetricSoil.syncFineGrains(eng);
+    // 2b. Sync 4,200 fine physically-simulated 3D sand grains to GPU only when dirty
+    if (!this.grainsSyncedOnce || eng.terrain.grainsDirty || eng.terrain.grainColorsDirty) {
+      this.volumetricSoil.syncFineGrains(eng, !this.grainsSyncedOnce);
+      this.grainsSyncedOnce = true;
+    }
 
     // 3. Circadian daylight + Red-Spectrum Entomology Darkroom Lamp + Glass Condensation
     this.updateLighting(eng, isRed, realDt);
