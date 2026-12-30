@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ProjectedChamberPin,
   TerrariumSceneController,
@@ -53,6 +53,15 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
   const containerRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<TerrariumSceneController | null>(null);
   const [chamberPins, setChamberPins] = useState<ProjectedChamberPin[]>([]);
+  const [contextLost, setContextLost] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
+  const [viewportNonce, setViewportNonce] = useState(0);
+
+  const handleReloadViewport = useCallback(() => {
+    setInitError(null);
+    setContextLost(false);
+    setViewportNonce((n) => n + 1);
+  }, []);
 
   const latestPropsRef = useRef({
     engine,
@@ -88,6 +97,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
       onInteract,
       onExitFollow,
       onChamberPinsChange: setChamberPins,
+      onContextLossChange: setContextLost,
     };
     latestPropsRef.current = nextState;
     controllerRef.current?.updateState(nextState);
@@ -112,22 +122,33 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
     const container = containerRef.current;
     if (!container) return;
 
-    const controller = new TerrariumSceneController(container, {
-      ...latestPropsRef.current,
-      previewMode,
-      onChamberPinsChange: setChamberPins,
-    });
+    let controller: TerrariumSceneController;
+    try {
+      controller = new TerrariumSceneController(container, {
+        ...latestPropsRef.current,
+        previewMode,
+        onChamberPinsChange: setChamberPins,
+        onContextLossChange: setContextLost,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to initialize the 3D WebGL renderer.';
+      setInitError(message);
+      setContextLost(false);
+      return;
+    }
+
     controllerRef.current = controller;
 
     return () => {
       controller.dispose();
       controllerRef.current = null;
     };
-  }, [previewMode]);
+  }, [previewMode, viewportNonce]);
 
   useEffect(() => {
     controllerRef.current?.applyCameraPreset(cameraPreset);
-  }, [cameraPreset, cameraPresetNonce, previewMode, engine]);
+  }, [cameraPreset, cameraPresetNonce, previewMode, engine, viewportNonce]);
 
   useEffect(() => {
     if (tapGlassNonce > 0) {
@@ -167,6 +188,52 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
                 </div>
               )
           )}
+        </div>
+      )}
+      {/* WebGL Context Loss / Initialization Failure Recovery Banner */}
+      {(contextLost || initError) && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="absolute inset-0 z-30 flex items-center justify-center bg-obsidian-950/88 backdrop-blur-md p-4"
+        >
+          <div className="max-w-sm w-full rounded-xl bg-obsidian-900/95 border border-amber-500/35 shadow-2xl p-4 flex flex-col gap-3">
+            <div className="flex items-start gap-2.5">
+              <span
+                className="material-symbols-outlined text-[20px] text-amber-400 shrink-0 mt-0.5"
+                aria-hidden="true"
+              >
+                {initError ? 'videocam_off' : 'warning'}
+              </span>
+              <div className="min-w-0">
+                <h2 className="font-title text-sm font-bold text-stone-100">
+                  {initError ? 'WebGL Viewport Unavailable' : 'WebGL Context Lost'}
+                </h2>
+                <p className="text-[12px] text-stone-400 mt-1 leading-relaxed">
+                  {initError
+                    ? 'The 3D terrarium renderer could not initialize. Your colony simulation remains intact.'
+                    : 'The GPU rendering context was interrupted. Waiting for automatic recovery, or reload the viewport now.'}
+                </p>
+              </div>
+            </div>
+            {initError && (
+              <p className="rounded-lg bg-obsidian-950/90 border border-white/10 px-2.5 py-1.5 font-mono text-[10px] text-amber-200/90 break-words">
+                {initError}
+              </p>
+            )}
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                onClick={handleReloadViewport}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-obsidian-950 text-xs font-label font-semibold transition-colors flex items-center gap-1.5"
+              >
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  refresh
+                </span>
+                Reload Viewport
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
