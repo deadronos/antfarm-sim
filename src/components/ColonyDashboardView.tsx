@@ -161,8 +161,8 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
   };
 
   const handleDropFood = () => {
-    const x = 10 + Math.random() * (GRID_W - 20);
-    const z = 10 + Math.random() * (GRID_D - 20);
+    const x = 10 + engine.nextRandom() * (GRID_W - 20);
+    const z = 10 + engine.nextRandom() * (GRID_D - 20);
     const y = engine.getSurfaceY(x, z) - 0.35;
     engine.dropFoodAt(x, y, species.preferredFood, z);
     onForceRefresh();

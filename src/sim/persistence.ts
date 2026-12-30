@@ -10,6 +10,7 @@ import {
   ColonyFocus,
   FieldLogEntry,
   FoodDrop,
+  GranularGrain,
   HeatingPadMode,
   SpeciesId,
   SubstrateId,
@@ -66,6 +67,31 @@ export interface SerializedColonyV1 {
   chambers: Chamber[];
   fieldLog: FieldLogEntry[];
   history: TelemetryPoint[];
+  /** Optional full-resume state (4-channel 3D pheromones, PRNG state, timers, ID counters, in-flight grains) */
+  pheromones?: {
+    foodRleB64: string;
+    homeRleB64: string;
+    alarmRleB64: string;
+    broodRleB64: string;
+  };
+  rngState?: number;
+  timers?: {
+    deathLogCooldown: number;
+    fieldTickTimer: number;
+    collapseTickTimer: number;
+    historyTimer: number;
+    eggLayTimer: number;
+    recentHatches: number;
+  };
+  idCounters?: {
+    nextAntId: number;
+    nextFoodId: number;
+    nextWasteId: number;
+    nextLogId: number;
+    nextBroodId: number;
+    excavatedChamberCounter: number;
+  };
+  activeGrains?: GranularGrain[];
 }
 
 // ---------------------------------------------------------------------------
@@ -203,11 +229,42 @@ export function serializeColony(engine: AntColonyEngine): SerializedColonyV1 {
     chambers: engine.chambers.map((c) => ({ ...c })),
     fieldLog: engine.fieldLog.map((l) => ({ ...l })),
     history: engine.history.map((h) => ({ ...h })),
+    pheromones: {
+      foodRleB64: encodeFloatGrid(engine.foodPheromone),
+      homeRleB64: encodeFloatGrid(engine.homePheromone),
+      alarmRleB64: encodeFloatGrid(engine.alarmPheromone),
+      broodRleB64: encodeFloatGrid(engine.broodPheromone),
+    },
+    rngState: engine.getRngState(),
+    timers: {
+      deathLogCooldown: engine.getInternalState().deathLogCooldown,
+      fieldTickTimer: engine.getInternalState().fieldTickTimer,
+      collapseTickTimer: engine.getInternalState().collapseTickTimer,
+      historyTimer: engine.getInternalState().historyTimer,
+      eggLayTimer: engine.broodSystem.getInternalState().eggLayTimer,
+      recentHatches: engine.broodSystem.getInternalState().recentHatches,
+    },
+    idCounters: {
+      nextAntId: engine.getInternalState().nextAntId,
+      nextFoodId: engine.getInternalState().nextFoodId,
+      nextWasteId: engine.getInternalState().nextWasteId,
+      nextLogId: engine.getInternalState().nextLogId,
+      nextBroodId: engine.broodSystem.getInternalState().nextBroodId,
+      excavatedChamberCounter: engine.getInternalState().excavatedChamberCounter,
+    },
+    activeGrains: engine.terrain.grains.filter((g) => g.active).map((g) => ({ ...g })),
   };
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Zero-safe finite number coercion: preserves explicit 0 instead of falling back like `||` */
+function finiteOr(v: unknown, fallback: number): number {
+  if (v === null || v === undefined || v === '') return fallback;
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : fallback;
 }
 
 export function deserializeColony(
@@ -273,6 +330,35 @@ export function deserializeColony(
     return { ok: false, error: 'Failed to decode rock mask.' };
   }
 
+  // Decode optional 4-channel 3D pheromone fields into temp buffers before mutating engine
+  let nextFoodPhero: Float32Array | null = null;
+  let nextHomePhero: Float32Array | null = null;
+  let nextAlarmPhero: Float32Array | null = null;
+  let nextBroodPhero: Float32Array | null = null;
+  if (isRecord(payload.pheromones)) {
+    const ph = payload.pheromones;
+    if (
+      typeof ph.foodRleB64 !== 'string' ||
+      typeof ph.homeRleB64 !== 'string' ||
+      typeof ph.alarmRleB64 !== 'string' ||
+      typeof ph.broodRleB64 !== 'string'
+    ) {
+      return { ok: false, error: 'Snapshot pheromone fields are malformed.' };
+    }
+    nextFoodPhero = new Float32Array(fieldTotal);
+    nextHomePhero = new Float32Array(fieldTotal);
+    nextAlarmPhero = new Float32Array(fieldTotal);
+    nextBroodPhero = new Float32Array(fieldTotal);
+    if (
+      !decodeFloatGrid(ph.foodRleB64, nextFoodPhero) ||
+      !decodeFloatGrid(ph.homeRleB64, nextHomePhero) ||
+      !decodeFloatGrid(ph.alarmRleB64, nextAlarmPhero) ||
+      !decodeFloatGrid(ph.broodRleB64, nextBroodPhero)
+    ) {
+      return { ok: false, error: 'Failed to decode pheromone fields.' };
+    }
+  }
+
   const seed = typeof payload.seed === 'number' && Number.isFinite(payload.seed) ? payload.seed >>> 0 : engine.seed;
   const colonyName =
     typeof cfg.colonyName === 'string' && cfg.colonyName.trim().length > 0
@@ -299,22 +385,69 @@ export function deserializeColony(
   engine.terrain.pebbles = Array.isArray(grid.pebbles)
     ? (grid.pebbles as Pebble[]).map((p) => ({ ...p }))
     : [];
-  engine.terrain.excavatedCells = Math.max(0, Number(vitals.excavatedCells) || 0);
+  engine.terrain.excavatedCells = Math.max(0, finiteOr(vitals.excavatedCells, 0));
 
-  engine.nectarPct = clamp(Number(vitals.nectarPct) || 50, 0, 100);
-  engine.seedsPct = clamp(Number(vitals.seedsPct) || 50, 0, 100);
-  engine.proteinPct = clamp(Number(vitals.proteinPct) || 50, 0, 100);
-  engine.fungusBiomassPct = clamp(Number(vitals.fungusBiomassPct) || 50, 0, 100);
-  engine.leafMulchStock = clamp(Number(vitals.leafMulchStock) || 0, 0, 30);
-  engine.moisturePct = clamp(Number(vitals.moisturePct) || 65, 22, 97);
-  engine.temperatureC = clamp(Number(vitals.temperatureC) || 23.4, 15, 35);
-  engine.queenVitality = clamp(Number(vitals.queenVitality) || 95, 0, 100);
-  engine.growthPerWeek = Math.max(0, Number(vitals.growthPerWeek) || 10);
-  engine.trophallaxisEvents = Math.max(0, Number(vitals.trophallaxisEvents) || 0);
-  engine.alarmLevel = clamp(Number(vitals.alarmLevel) || 0, 0, 1);
-  engine.day = Math.max(1, Math.floor(Number(vitals.day) || 1));
-  engine.timeOfDayHours = ((Number(vitals.timeOfDayHours) || 10) % 24 + 24) % 24;
-  engine.elapsedSimSeconds = Math.max(0, Number(vitals.elapsedSimSeconds) || 0);
+  engine.nectarPct = clamp(finiteOr(vitals.nectarPct, 50), 0, 100);
+  engine.seedsPct = clamp(finiteOr(vitals.seedsPct, 50), 0, 100);
+  engine.proteinPct = clamp(finiteOr(vitals.proteinPct, 50), 0, 100);
+  engine.fungusBiomassPct = clamp(finiteOr(vitals.fungusBiomassPct, 50), 0, 100);
+  engine.leafMulchStock = clamp(finiteOr(vitals.leafMulchStock, 0), 0, 30);
+  engine.moisturePct = clamp(finiteOr(vitals.moisturePct, 65), 0, 100);
+  engine.temperatureC = clamp(finiteOr(vitals.temperatureC, 23.4), 15, 35);
+  engine.queenVitality = clamp(finiteOr(vitals.queenVitality, 95), 0, 100);
+  engine.growthPerWeek = Math.max(0, finiteOr(vitals.growthPerWeek, 10));
+  engine.trophallaxisEvents = Math.max(0, finiteOr(vitals.trophallaxisEvents, 0));
+  engine.alarmLevel = clamp(finiteOr(vitals.alarmLevel, 0), 0, 1);
+  engine.day = Math.max(1, Math.floor(finiteOr(vitals.day, 1)));
+  engine.timeOfDayHours = ((finiteOr(vitals.timeOfDayHours, 10) % 24) + 24) % 24;
+  engine.elapsedSimSeconds = Math.max(0, finiteOr(vitals.elapsedSimSeconds, 0));
+
+  if (nextFoodPhero && nextHomePhero && nextAlarmPhero && nextBroodPhero) {
+    engine.foodPheromone.set(nextFoodPhero);
+    engine.homePheromone.set(nextHomePhero);
+    engine.alarmPheromone.set(nextAlarmPhero);
+    engine.broodPheromone.set(nextBroodPhero);
+  }
+
+  if (typeof payload.rngState === 'number' && Number.isFinite(payload.rngState)) {
+    engine.setRngState(payload.rngState);
+  }
+
+  if (isRecord(payload.timers)) {
+    const t = payload.timers;
+    engine.setInternalState({
+      deathLogCooldown: finiteOr(t.deathLogCooldown, 0),
+      fieldTickTimer: finiteOr(t.fieldTickTimer, 0),
+      collapseTickTimer: finiteOr(t.collapseTickTimer, 0),
+      historyTimer: finiteOr(t.historyTimer, 0),
+    });
+    engine.broodSystem.setInternalState({
+      eggLayTimer: finiteOr(t.eggLayTimer, 0),
+      recentHatches: finiteOr(t.recentHatches, 0),
+    });
+  }
+
+  if (isRecord(payload.idCounters)) {
+    const c = payload.idCounters;
+    engine.setInternalState({
+      nextAntId: finiteOr(c.nextAntId, 101),
+      nextFoodId: finiteOr(c.nextFoodId, 1),
+      nextWasteId: finiteOr(c.nextWasteId, 1),
+      nextLogId: finiteOr(c.nextLogId, 1),
+      excavatedChamberCounter: finiteOr(c.excavatedChamberCounter, 0),
+    });
+    engine.broodSystem.setInternalState({
+      nextBroodId: finiteOr(c.nextBroodId, 1),
+    });
+  }
+
+  if (Array.isArray(payload.activeGrains)) {
+    const restoredActive = (payload.activeGrains as GranularGrain[]).map((g) => ({ ...g }));
+    // Keep resting grains from reset and append restored in-flight active grains
+    engine.terrain.grains = engine.terrain.grains
+      .filter((g) => !g.active)
+      .concat(restoredActive);
+  }
 
   engine.ants = (payload.ants as AntEntity[]).map((a) => ({ ...a }));
   engine.brood = (payload.brood as BroodItem[]).map((b) => ({ ...b }));

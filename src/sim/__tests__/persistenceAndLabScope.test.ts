@@ -93,6 +93,53 @@ describe('P3 #24: Colony persistence, RLE encoding & shareable seed codes', () =
     }
     expect(maxSoilDiff).toBeLessThanOrEqual(1 / 255 + 1e-6);
     expect(maxMoistDiff).toBeLessThanOrEqual(1 / 255 + 1e-6);
+
+    // All 4 pheromone channels, PRNG state, timers, and active in-flight grains round-trip accurately
+    let maxPheroDiff = 0;
+    for (let i = 0; i < src.foodPheromone.length; i++) {
+      maxPheroDiff = Math.max(
+        maxPheroDiff,
+        Math.abs(src.foodPheromone[i] - dst.foodPheromone[i]),
+        Math.abs(src.homePheromone[i] - dst.homePheromone[i]),
+        Math.abs(src.alarmPheromone[i] - dst.alarmPheromone[i]),
+        Math.abs(src.broodPheromone[i] - dst.broodPheromone[i])
+      );
+    }
+    expect(maxPheroDiff).toBeLessThanOrEqual(1 / 255 + 1e-6);
+    expect(dst.getRngState()).toBe(src.getRngState());
+    expect(dst.getInternalState()).toEqual(src.getInternalState());
+    expect(dst.broodSystem.getInternalState()).toEqual(src.broodSystem.getInternalState());
+    expect(dst.terrain.grains.filter((g) => g.active).length).toBe(
+      src.terrain.grains.filter((g) => g.active).length
+    );
+    // Subsequent PRNG draw matches identically with zero divergence after reload
+    expect(dst.nextRandom()).toBe(src.nextRandom());
+  });
+
+  it('preserves explicit zero vitals on deserialize without falsy-zero coercion', () => {
+    const src = new AntColonyEngine(TEST_CONFIG, false, 999);
+    const payload = serializeColony(src);
+    payload.vitals.nectarPct = 0;
+    payload.vitals.seedsPct = 0;
+    payload.vitals.proteinPct = 0;
+    payload.vitals.fungusBiomassPct = 0;
+    payload.vitals.moisturePct = 0;
+    payload.vitals.queenVitality = 0;
+    payload.vitals.growthPerWeek = 0;
+    payload.vitals.timeOfDayHours = 0;
+    payload.vitals.elapsedSimSeconds = 0;
+
+    const dst = new AntColonyEngine(TEST_CONFIG, false, 1);
+    expect(deserializeColony(dst, payload)).toEqual({ ok: true });
+    expect(dst.nectarPct).toBe(0);
+    expect(dst.seedsPct).toBe(0);
+    expect(dst.proteinPct).toBe(0);
+    expect(dst.fungusBiomassPct).toBe(0);
+    expect(dst.moisturePct).toBe(0);
+    expect(dst.queenVitality).toBe(0);
+    expect(dst.growthPerWeek).toBe(0);
+    expect(dst.timeOfDayHours).toBe(0);
+    expect(dst.elapsedSimSeconds).toBe(0);
   });
 
   it('rejects unsupported schema versions and malformed payloads without mutating engine', () => {

@@ -11,7 +11,7 @@ import { GRID_D, GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP, SURFACE_BASE_Y } fr
 import { FieldSystem } from './FieldSystem';
 import { clamp, dist3 } from './math';
 import { NavFlowFields } from './NavFlowFields';
-import { createDefaultSeed, createMulberry32, RngFn } from './prng';
+import { createDefaultSeed, createMulberry32, StatefulRngFn } from './prng';
 import { SpatialHash } from './SpatialHash';
 import { Pebble, TerrainGrid } from './TerrainGrid';
 import {
@@ -44,7 +44,7 @@ export class AntColonyEngine {
   public readonly height = GRID_H;
   public readonly depth = GRID_D;
   public seed: number;
-  private rng: RngFn;
+  private rng: StatefulRngFn;
 
   public readonly terrain = new TerrainGrid();
   public readonly fields = new FieldSystem();
@@ -576,6 +576,68 @@ export class AntColonyEngine {
         ? 'Lab heating pad turned off; ambient depth gradient restored.'
         : `Lab heating pad warming ${mode} wall (+4.2°C lateral gradient for brood thermoregulation).`;
     this.addLog(msg, 'climate');
+  }
+  /** Seeded random draw in [0, 1) for deterministic UI actions */
+  public nextRandom(): number {
+    return this.rng();
+  }
+  public getRngState(): number {
+    return this.rng.getState();
+  }
+  public setRngState(state: number): void {
+    this.rng.setState(state);
+  }
+  public getInternalState(): {
+    nextAntId: number;
+    nextFoodId: number;
+    nextWasteId: number;
+    nextLogId: number;
+    excavatedChamberCounter: number;
+    deathLogCooldown: number;
+    fieldTickTimer: number;
+    collapseTickTimer: number;
+    historyTimer: number;
+  } {
+    return {
+      nextAntId: this.nextAntId,
+      nextFoodId: this.nextFoodId,
+      nextWasteId: this.nextWasteId,
+      nextLogId: this.nextLogId,
+      excavatedChamberCounter: this.excavatedChamberCounter,
+      deathLogCooldown: this.deathLogCooldown,
+      fieldTickTimer: this.fieldTickTimer,
+      collapseTickTimer: this.collapseTickTimer,
+      historyTimer: this.historyTimer,
+    };
+  }
+  public setInternalState(s: Partial<ReturnType<AntColonyEngine['getInternalState']>>): void {
+    if (typeof s.nextAntId === 'number' && Number.isFinite(s.nextAntId)) {
+      this.nextAntId = Math.max(1, Math.floor(s.nextAntId));
+    }
+    if (typeof s.nextFoodId === 'number' && Number.isFinite(s.nextFoodId)) {
+      this.nextFoodId = Math.max(1, Math.floor(s.nextFoodId));
+    }
+    if (typeof s.nextWasteId === 'number' && Number.isFinite(s.nextWasteId)) {
+      this.nextWasteId = Math.max(1, Math.floor(s.nextWasteId));
+    }
+    if (typeof s.nextLogId === 'number' && Number.isFinite(s.nextLogId)) {
+      this.nextLogId = Math.max(1, Math.floor(s.nextLogId));
+    }
+    if (typeof s.excavatedChamberCounter === 'number' && Number.isFinite(s.excavatedChamberCounter)) {
+      this.excavatedChamberCounter = Math.max(0, Math.floor(s.excavatedChamberCounter));
+    }
+    if (typeof s.deathLogCooldown === 'number' && Number.isFinite(s.deathLogCooldown)) {
+      this.deathLogCooldown = Math.max(0, s.deathLogCooldown);
+    }
+    if (typeof s.fieldTickTimer === 'number' && Number.isFinite(s.fieldTickTimer)) {
+      this.fieldTickTimer = Math.max(0, s.fieldTickTimer);
+    }
+    if (typeof s.collapseTickTimer === 'number' && Number.isFinite(s.collapseTickTimer)) {
+      this.collapseTickTimer = Math.max(0, s.collapseTickTimer);
+    }
+    if (typeof s.historyTimer === 'number' && Number.isFinite(s.historyTimer)) {
+      this.historyTimer = Math.max(0, s.historyTimer);
+    }
   }
   public cycleSelectedAnt(direction: 1 | -1): AntEntity | null {
     if (this.ants.length === 0) return null;
