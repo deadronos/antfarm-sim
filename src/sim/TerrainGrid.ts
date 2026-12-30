@@ -1,15 +1,11 @@
-import {
-  GRID_D,
-  GRID_H,
-  GRID_W,
-  SPECIES_MAP,
-  SUBSTRATE_MAP,
-  SURFACE_BASE_Y,
-  TERRARIUM_HEIGHT_CM,
-} from './config';
+import { GRID_D, GRID_H, GRID_W, SURFACE_BASE_Y, TERRARIUM_HEIGHT_CM } from './config';
+import { GranularPhysics, MAX_FINE_GRAINS } from './GranularPhysics';
 import { clamp, dist3 } from './math';
+import { generateTerrainAndNest as runNestGenerator } from './NestGenerator';
 import { RngFn } from './prng';
 import { Chamber, GranularGrain, SoilParticle, SpeciesId, SubstrateId } from './types';
+
+export { MAX_FINE_GRAINS };
 
 export const CHUNK_W = 12;
 export const CHUNK_H = 16;
@@ -18,8 +14,6 @@ export const CHUNKS_X = Math.ceil(GRID_W / CHUNK_W); // 7
 export const CHUNKS_Y = Math.ceil(GRID_H / CHUNK_H); // 4
 export const CHUNKS_Z = Math.ceil(GRID_D / CHUNK_D); // 5
 export const TOTAL_CHUNKS = CHUNKS_X * CHUNKS_Y * CHUNKS_Z;
-
-export const MAX_FINE_GRAINS = 4200;
 
 export interface Pebble {
   x: number;
@@ -31,8 +25,6 @@ export interface Pebble {
   shade: number;
 }
 
-const gradTmp = { gx: 0, gy: 0, gz: 0 };
-
 /**
  * Full 3D Volumetric Granular Earth Terrain Grid (GRID_W x GRID_H x GRID_D).
  *
@@ -41,9 +33,7 @@ const gradTmp = { gx: 0, gy: 0, gz: 0 };
  * - 3D mineral pebbles (rockMask)
  * - 2D undulating 3D topsoil heightmap surfaceY[z * GRID_W + x]
  * - Chunk-level dirty tracking for <1ms localized Marching Cubes updates
- * - Real 3D granular physics: gravity free-fall, moisture-dependent capillary cohesion,
- *   3D angle-of-repose avalanching, ceiling arch slumping, and mass-conserving talus piles
- * - Fine-grain 3D micro-particle physics (up to 4,200 individual sand/silt/quartz grains)
+ * - Thin delegates to `NestGenerator` and `GranularPhysics`
  */
 export class TerrainGrid {
   public readonly width = GRID_W;
@@ -63,15 +53,15 @@ export class TerrainGrid {
   /** Chunk dirty flags for fast incremental 3D Marching Cubes rebuilds */
   public readonly chunkDirty: Uint8Array;
 
-  /** Individual fine mineral sand/earth grains physically simulated in 3D */
-  public grains: GranularGrain[] = [];
-  private grainCursor = 0;
+  private readonly granular = new GranularPhysics();
 
-  /** Ring queue of disturbed voxel coordinates for localized granular avalanching */
-  private readonly activeQueueX = new Int16Array(512);
-  private readonly activeQueueY = new Int16Array(512);
-  private readonly activeQueueZ = new Int16Array(512);
-  private activeQueueCount = 0;
+  /** Individual fine mineral sand/earth grains physically simulated in 3D */
+  public get grains(): GranularGrain[] {
+    return this.granular.grains;
+  }
+  public set grains(value: GranularGrain[]) {
+    this.granular.grains = value;
+  }
 
   public soilDirty = true;
   public surfaceDirty = true;
@@ -128,22 +118,12 @@ export class TerrainGrid {
     this.soilDirty = true;
   }
 
-  private enqueueDisturbed(x: number, y: number, z: number): void {
-    if (this.activeQueueCount >= this.activeQueueX.length) return;
-    const i = this.activeQueueCount++;
-    this.activeQueueX[i] = x;
-    this.activeQueueY[i] = y;
-    this.activeQueueZ[i] = z;
-  }
-
   public reset(): void {
     this.excavatedCells = 0;
     this.soil.fill(0);
     this.rockMask.fill(0);
     this.pebbles = [];
-    this.grains = [];
-    this.grainCursor = 0;
-    this.activeQueueCount = 0;
+    this.granular.reset();
     this.markAllChunksDirty();
     this.terrainVersion++;
   }
@@ -154,387 +134,12 @@ export class TerrainGrid {
     demoMode: boolean,
     rng: RngFn
   ): Chamber[] {
-    const sub = SUBSTRATE_MAP[substrateId];
-    const cxMid = Math.round(GRID_W * 0.5);
-    const czMid = Math.round(GRID_D * 0.56);
-
-    // 1. Organic 3D undulating surface heightmap with volcanic anthill crater rim
-    for (let z = 0; z < GRID_D; z++) {
-      for (let x = 0; x < GRID_W; x++) {
-        const wave =
-          Math.sin(x * 0.11 + z * 0.06) * 1.15 +
-          Math.cos(z * 0.14 - x * 0.07 + 0.5) * 0.85 +
-          Math.sin(x * 0.25 + z * 0.22) * 0.28;
-        const dr = Math.hypot(x - cxMid, z - czMid);
-        let crater = 0;
-        if (dr < 12) {
-          const ring = Math.exp(-Math.pow((dr - 4.8) / 2.9, 2));
-          crater = -ring * 2.1;
-        }
-        this.surfaceY[z * GRID_W + x] = SURFACE_BASE_Y + wave + crater;
-      }
-    }
-
-    // 2. Smooth continuous 3D soil density field
-    for (let z = 0; z < GRID_D; z++) {
-      const zOff = z * this.sliceSize;
-      for (let x = 0; x < GRID_W; x++) {
-        const sy = this.surfaceY[z * GRID_W + x];
-        for (let y = 0; y < GRID_H; y++) {
-          const depth = y - sy;
-          this.soil[zOff + y * GRID_W + x] = clamp(depth * 0.82 + 0.5, 0, 1);
-        }
-      }
-    }
-
-    // 3. Scatter realistic 3D mineral pebbles in mid & deep strata
-    const pebbleCount = Math.round(GRID_W * GRID_D * sub.rockDensity * 0.45);
-    for (let p = 0; p < pebbleCount; p++) {
-      const rx = 5 + rng() * (GRID_W - 10);
-      const ry = SURFACE_BASE_Y + 7 + rng() * (GRID_H - SURFACE_BASE_Y - 12);
-      const rz = 5 + rng() * (GRID_D - 10);
-      const radX = 1.1 + rng() * 1.6;
-      const radY = radX * (0.62 + rng() * 0.3);
-      const radZ = radX * (0.7 + rng() * 0.35);
-      const shade = 0.72 + rng() * 0.36;
-      this.pebbles.push({ x: rx, y: ry, z: rz, rx: radX, ry: radY, rz: radZ, shade });
-
-      const minX = Math.max(2, Math.floor(rx - radX));
-      const maxX = Math.min(GRID_W - 3, Math.ceil(rx + radX));
-      const minY = Math.max(SURFACE_BASE_Y + 3, Math.floor(ry - radY));
-      const maxY = Math.min(GRID_H - 3, Math.ceil(ry + radY));
-      const minZ = Math.max(2, Math.floor(rz - radZ));
-      const maxZ = Math.min(GRID_D - 3, Math.ceil(rz + radZ));
-      for (let z = minZ; z <= maxZ; z++) {
-        const dz = (z - rz) / radZ;
-        const zOff = z * this.sliceSize;
-        for (let y = minY; y <= maxY; y++) {
-          const dy = (y - ry) / radY;
-          const yOff = zOff + y * GRID_W;
-          for (let x = minX; x <= maxX; x++) {
-            const dx = (x - rx) / radX;
-            if (dx * dx + dy * dy + dz * dz <= 1.0) {
-              this.rockMask[yOff + x] = 1;
-            }
-          }
-        }
-      }
-    }
-
-    // 4. Carve true 3D branching subterranean tunnel network in ALL directions (X, Y, Z!)
-    const spec = SPECIES_MAP[speciesId];
-    const isCamponotus = speciesId === 'camponotus';
-    const isLasius = speciesId === 'lasius_niger';
-    const isAtta = speciesId === 'atta_cephalotes';
-
-    const tScale = isCamponotus ? 1.15 : isLasius ? 0.94 : 1.05;
-    const vScale = isCamponotus ? 1.18 : isLasius ? 0.96 : 1.06;
-
-    const entrance = {
-      x: cxMid,
-      y: Math.floor(this.getSurfaceY(cxMid, czMid)),
-      z: czMid,
-    };
-    // Central 3D branching hub
-    const antechamber = { x: cxMid - 1, y: 24, z: 33 };
-    // Royal Chamber hugs front glass (z=51) with a clean viewing window and solid earthen floor cushion
-    const queenPos = { x: 36, y: 43, z: 51 };
-    // Brood Nursery near front-right glass (x=66, z=48)
-    const nurseryPos = { x: 65, y: 36, z: 48 };
-    // Granary Vault near left glass wall (x=11, z=32)
-    const granaryPos = { x: 12, y: 36, z: 32 };
-    // Deep Fungus Garden / Compost Sump near back glass wall (z=11)
-    const deepPos = { x: 48, y: 50, z: 12 };
-    // Mid-depth 3D waypoints curving through the interior volume
-    const frontDrop = { x: 41, y: 35, z: 45 };
-    const westBend = { x: 24, y: 29, z: 38 };
-    const eastBend = { x: 58, y: 29, z: 39 };
-    const backSpiral = { x: 44, y: 38, z: 21 };
-    // Extra demo galleries touching front-left & back-right glass walls
-    const westGallery = { x: 18, y: 26, z: 52 };
-    const eastLookout = { x: 70, y: 26, z: 18 };
-
-    // Main vertical-helical entrance shaft into central antechamber
-    this.carveTunnel3D(
-      entrance.x, entrance.y - 2, entrance.z,
-      antechamber.x, antechamber.y, antechamber.z,
-      2.35 * tScale, rng
-    );
-    // Antechamber -> Front-drop -> Royal Chamber (front glass)
-    this.carveTunnel3D(
-      antechamber.x, antechamber.y, antechamber.z,
-      frontDrop.x, frontDrop.y, frontDrop.z,
-      2.15 * tScale, rng
-    );
-    this.carveTunnel3D(
-      frontDrop.x, frontDrop.y, frontDrop.z,
-      queenPos.x, queenPos.y, queenPos.z,
-      2.25 * tScale, rng
-    );
-    // Antechamber -> West bend -> Granary (left glass) -> Royal Chamber
-    this.carveTunnel3D(
-      antechamber.x, antechamber.y, antechamber.z,
-      westBend.x, westBend.y, westBend.z,
-      2.05 * tScale, rng
-    );
-    this.carveTunnel3D(
-      westBend.x, westBend.y, westBend.z,
-      granaryPos.x, granaryPos.y, granaryPos.z,
-      2.1 * tScale, rng
-    );
-    this.carveTunnel3D(
-      granaryPos.x, granaryPos.y, granaryPos.z,
-      queenPos.x, queenPos.y, queenPos.z,
-      2.0 * tScale, rng
-    );
-    // Antechamber -> East bend -> Brood Nursery (front-right glass) -> Royal Chamber
-    this.carveTunnel3D(
-      antechamber.x, antechamber.y, antechamber.z,
-      eastBend.x, eastBend.y, eastBend.z,
-      2.05 * tScale, rng
-    );
-    this.carveTunnel3D(
-      eastBend.x, eastBend.y, eastBend.z,
-      nurseryPos.x, nurseryPos.y, nurseryPos.z,
-      2.15 * tScale, rng
-    );
-    this.carveTunnel3D(
-      nurseryPos.x, nurseryPos.y, nurseryPos.z,
-      queenPos.x, queenPos.y, queenPos.z,
-      2.0 * tScale, rng
-    );
-    // Deep 3D spiral corridor to back glass chamber (Fungus Garden / Compost Sump)
-    this.carveTunnel3D(
-      antechamber.x, antechamber.y, antechamber.z,
-      backSpiral.x, backSpiral.y, backSpiral.z,
-      2.05 * tScale, rng
-    );
-    this.carveTunnel3D(
-      backSpiral.x, backSpiral.y, backSpiral.z,
-      deepPos.x, deepPos.y, deepPos.z,
-      2.1 * tScale, rng
-    );
-    this.carveTunnel3D(
-      queenPos.x, queenPos.y, queenPos.z,
-      deepPos.x, deepPos.y, deepPos.z,
-      1.95 * tScale, rng
-    );
-    this.carveTunnel3D(
-      granaryPos.x, granaryPos.y, granaryPos.z,
-      deepPos.x, deepPos.y, deepPos.z,
-      1.9 * tScale, rng
-    );
-
-    // Lasius niger: dense 3D labyrinthine cross-bridges weaving in all 3 axes
-    if (isLasius) {
-      this.carveTunnel3D(westBend.x, westBend.y, westBend.z, frontDrop.x, frontDrop.y, frontDrop.z, 1.8, rng);
-      this.carveTunnel3D(frontDrop.x, frontDrop.y, frontDrop.z, eastBend.x, eastBend.y, eastBend.z, 1.8, rng);
-      this.carveTunnel3D(eastBend.x, eastBend.y, eastBend.z, backSpiral.x, backSpiral.y, backSpiral.z, 1.8, rng);
-      this.carveTunnel3D(westBend.x, westBend.y, westBend.z, backSpiral.x, backSpiral.y, backSpiral.z, 1.8, rng);
-    }
-
-    // Atta cephalotes: auxiliary 3D leaf-mulching vestibule feeding the deep Fungus Garden
-    const mulchPos = { x: 56, y: 40, z: 26 };
-    if (isAtta) {
-      this.carveTunnel3D(eastBend.x, eastBend.y, eastBend.z, mulchPos.x, mulchPos.y, mulchPos.z, 2.1, rng);
-      this.carveTunnel3D(mulchPos.x, mulchPos.y, mulchPos.z, deepPos.x, deepPos.y, deepPos.z, 2.15, rng);
-      this.carveOrganicChamber3D(mulchPos.x, mulchPos.y, mulchPos.z, 5.2, 3.6, 4.8);
-    }
-
-    if (demoMode) {
-      // West gallery touching front-left glass
-      this.carveTunnel3D(westBend.x, westBend.y, westBend.z, westGallery.x, westGallery.y, westGallery.z, 1.95 * tScale, rng);
-      this.carveOrganicChamber3D(westGallery.x, westGallery.y, westGallery.z, 5.4 * vScale, 3.6 * vScale, 5.2 * vScale);
-      // East vent hall touching right-back glass + second surface entrance!
-      this.carveTunnel3D(eastBend.x, eastBend.y, eastBend.z, eastLookout.x, eastLookout.y, eastLookout.z, 1.95 * tScale, rng);
-      this.carveOrganicChamber3D(eastLookout.x, eastLookout.y, eastLookout.z, 5.2 * vScale, 3.5 * vScale, 5.0 * vScale);
-      const eastMouthY = Math.floor(this.getSurfaceY(68, 20));
-      this.carveTunnel3D(eastLookout.x, eastLookout.y, eastLookout.z, 68, eastMouthY - 2, 20, 1.9 * tScale, rng);
-      // Connect east lookout to deep back chamber along the back glass!
-      this.carveTunnel3D(eastLookout.x, eastLookout.y, eastLookout.z, deepPos.x, deepPos.y, deepPos.z, 1.9 * tScale, rng);
-    }
-
-    // Carve vaulted 3D domed chambers (flat floor + arched dome ceiling!)
-    this.carveOrganicChamber3D(queenPos.x, queenPos.y, queenPos.z, 7.2 * vScale, 4.4 * vScale, 5.8 * vScale);
-    this.carveOrganicChamber3D(nurseryPos.x, nurseryPos.y, nurseryPos.z, 6.8 * vScale, 4.4 * vScale, 6.4 * vScale);
-    this.carveOrganicChamber3D(granaryPos.x, granaryPos.y, granaryPos.z, 6.4 * vScale, 4.2 * vScale, 6.4 * vScale);
-    this.carveOrganicChamber3D(
-      deepPos.x,
-      deepPos.y,
-      deepPos.z,
-      (isAtta ? 8.0 : 6.4) * vScale,
-      (isAtta ? 5.0 : 4.2) * vScale,
-      (isAtta ? 7.2 : 6.0) * vScale
-    );
-    this.carveOrganicChamber3D(antechamber.x, antechamber.y, antechamber.z, 4.8 * vScale, 3.6 * vScale, 4.8 * vScale);
-
-    // Seed initial fine mineral sand/silt grains across the 3D topsoil and chamber floors
-    this.seedInitialFineGrains(substrateId, rng);
-
-    const chambers: Chamber[] = [
-      {
-        id: 'queen',
-        name: 'Royal Chamber',
-        kind: 'queen',
-        x: queenPos.x,
-        y: queenPos.y,
-        z: queenPos.z,
-        radius: Math.round(7.4 * vScale * 10) / 10,
-        depthCm: this.gridYToDepthCm(queenPos.y),
-      },
-      {
-        id: 'nursery',
-        name: 'Brood Nursery',
-        kind: 'nursery',
-        x: nurseryPos.x,
-        y: nurseryPos.y,
-        z: nurseryPos.z,
-        radius: Math.round(6.6 * vScale * 10) / 10,
-        depthCm: this.gridYToDepthCm(nurseryPos.y),
-      },
-      {
-        id: 'granary',
-        name: 'Granary Vault',
-        kind: 'granary',
-        x: granaryPos.x,
-        y: granaryPos.y,
-        z: granaryPos.z,
-        radius: Math.round(6.2 * vScale * 10) / 10,
-        depthCm: this.gridYToDepthCm(granaryPos.y),
-      },
-      {
-        id: 'deep',
-        name: spec.hasFungusGarden ? 'Fungus Garden' : 'Compost Sump',
-        kind: spec.hasFungusGarden ? 'fungus' : 'compost',
-        x: deepPos.x,
-        y: deepPos.y,
-        z: deepPos.z,
-        radius: Math.round((isAtta ? 7.6 : 6.0) * vScale * 10) / 10,
-        depthCm: this.gridYToDepthCm(deepPos.y),
-      },
-    ];
-
-    if (isAtta) {
-      chambers.push({
-        id: 'mulch',
-        name: 'Leaf Mulch Alcove',
-        kind: 'excavated',
-        x: mulchPos.x,
-        y: mulchPos.y,
-        z: mulchPos.z,
-        radius: 5.0,
-        depthCm: this.gridYToDepthCm(mulchPos.y),
-      });
-    }
-
-    if (demoMode) {
-      chambers.push(
-        {
-          id: 'hub',
-          name: 'Central Hub',
-          kind: 'excavated',
-          x: antechamber.x,
-          y: antechamber.y,
-          z: antechamber.z,
-          radius: 4.8,
-          depthCm: this.gridYToDepthCm(antechamber.y),
-        },
-        {
-          id: 'west',
-          name: 'Front-West Gallery',
-          kind: 'excavated',
-          x: westGallery.x,
-          y: westGallery.y,
-          z: westGallery.z,
-          radius: 5.2,
-          depthCm: this.gridYToDepthCm(westGallery.y),
-        },
-        {
-          id: 'east',
-          name: 'East Vent Hall',
-          kind: 'excavated',
-          x: eastLookout.x,
-          y: eastLookout.y,
-          z: eastLookout.z,
-          radius: 5.0,
-          depthCm: this.gridYToDepthCm(eastLookout.y),
-        }
-      );
-    }
-
-    this.markAllChunksDirty();
-    this.terrainVersion++;
-    return chambers;
-  }
-
-  private pickGrainColor(substrateId: SubstrateId, depthNorm: number, rng: RngFn): number {
-    const sub = SUBSTRATE_MAP[substrateId];
-    const r = rng();
-    if (r < 0.14) return sub.pebbleColor; // tiny quartz/mineral glint
-    const sIdx = clamp(
-      Math.floor(depthNorm * sub.strataColors.length + (rng() - 0.5) * 1.4),
-      0,
-      sub.strataColors.length - 1
-    );
-    return sub.strataColors[sIdx];
+    return runNestGenerator(this, substrateId, speciesId, demoMode, rng);
   }
 
   /** Re-seed resting surface & floor grains onto the current sculpted terrain */
   public reseedRestingGrains(substrateId: SubstrateId, rng: RngFn): void {
-    this.seedInitialFineGrains(substrateId, rng);
-  }
-
-  /** Populate thousands of fine resting mineral grains on the 3D topsoil & excavated chamber floors */
-  private seedInitialFineGrains(substrateId: SubstrateId, rng: RngFn): void {
-    this.grains = [];
-    this.grainCursor = 0;
-
-    // 1. 1,600 fine loose grains scattered across the 3D surface & crater rim
-    for (let i = 0; i < 1600; i++) {
-      const gx = 2 + rng() * (GRID_W - 4);
-      const gz = 2 + rng() * (GRID_D - 4);
-      const gy = this.getSurfaceY(gx, gz) - 0.18;
-      if (!this.isAir(gx, gy - 0.5, gz)) continue;
-      this.grains.push({
-        x: gx,
-        y: gy,
-        z: gz,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        color: this.pickGrainColor(substrateId, 0.08, rng),
-        size: 0.45 + rng() * 0.75,
-        active: false,
-        age: 0,
-      });
-    }
-
-    // 2. 900 fine talus grains scattered across subterranean tunnel & chamber floors
-    let floorGrains = 0;
-    for (let tries = 0; tries < 4500 && floorGrains < 900; tries++) {
-      const gx = 3 + rng() * (GRID_W - 6);
-      const gy = SURFACE_BASE_Y + 4 + rng() * (GRID_H - SURFACE_BASE_Y - 8);
-      const gz = 3 + rng() * (GRID_D - 6);
-      if (!this.isAir(gx, gy, gz)) continue;
-      const fy = this.findFloorY(gx, gy, gz);
-      if (fy < SURFACE_BASE_Y + 3 || fy >= GRID_H - 3) continue;
-      const depthNorm = clamp((fy - SURFACE_BASE_Y) / (GRID_H - SURFACE_BASE_Y), 0, 1);
-      this.grains.push({
-        x: gx,
-        y: fy - 0.14,
-        z: gz,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        color: this.pickGrainColor(substrateId, depthNorm, rng),
-        size: 0.4 + rng() * 0.7,
-        active: false,
-        age: 0,
-      });
-      floorGrains++;
-    }
-    this.grainsDirty = true;
-    this.grainColorsDirty = true;
+    this.granular.seedInitialFineGrains(this, substrateId, rng);
   }
 
   /** Spawn fine physically-simulated falling/rolling sand grains in 3D */
@@ -548,55 +153,12 @@ export class TerrainGrid {
     spread = 1.4,
     upwardKick = 0
   ): void {
-    const depthNorm = clamp((cy - SURFACE_BASE_Y) / (GRID_H - SURFACE_BASE_Y), 0, 1);
-    for (let i = 0; i < count; i++) {
-      const gx = clamp(cx + (rng() - 0.5) * spread * 2, 1.5, GRID_W - 2.5);
-      const gy = clamp(cy + (rng() - 0.5) * spread, 1.5, GRID_H - 2.5);
-      const gz = clamp(cz + (rng() - 0.5) * spread * 2, 1.5, GRID_D - 2.5);
-      const grain: GranularGrain = {
-        x: gx,
-        y: gy,
-        z: gz,
-        vx: (rng() - 0.5) * 4.5,
-        vy: -upwardKick * rng() + (rng() - 0.3) * 2.2,
-        vz: (rng() - 0.5) * 4.5,
-        color: this.pickGrainColor(substrateId, depthNorm, rng),
-        size: 0.42 + rng() * 0.78,
-        active: true,
-        age: 0,
-      };
-      if (this.grains.length < MAX_FINE_GRAINS) {
-        this.grains.push(grain);
-      } else {
-        this.grains[this.grainCursor] = grain;
-        this.grainCursor = (this.grainCursor + 1) % MAX_FINE_GRAINS;
-      }
-    }
-    if (count > 0) {
-      this.grainsDirty = true;
-      this.grainColorsDirty = true;
-    }
+    this.granular.spawnFineGrains(this, cx, cy, cz, count, substrateId, rng, spread, upwardKick);
   }
 
   /** Wake any resting fine grains near a carved/disturbed 3D region so they physically fall! */
   public wakeGrainsNear(cx: number, cy: number, cz: number, radius: number): void {
-    const r2 = radius * radius;
-    let woke = false;
-    for (let i = 0; i < this.grains.length; i++) {
-      const g = this.grains[i];
-      if (g.active) continue;
-      const dx = g.x - cx;
-      const dy = g.y - cy;
-      const dz = g.z - cz;
-      if (dx * dx + dy * dy + dz * dz <= r2) {
-        g.active = true;
-        g.vy = Math.max(g.vy, 0.5);
-        woke = true;
-      }
-    }
-    if (woke) {
-      this.grainsDirty = true;
-    }
+    this.granular.wakeGrainsNear(this, cx, cy, cz, radius);
   }
 
   /** Recompute surfaceY[z*GRID_W + x] from the 3D topsoil without dropping into deep tunnel shafts */
@@ -617,9 +179,7 @@ export class TerrainGrid {
   }
 
   /**
-   * Real 3D slope-driven granular angle-of-repose relaxation around (cx, cy, cz):
-   * Loose soil mass on steep slopes above the moisture-dependent critical repose angle
-   * physically avalanches downslope into the lowest of the 8 surrounding 3D neighbors!
+   * Real 3D slope-driven granular angle-of-repose relaxation around (cx, cy, cz).
    */
   public relaxGranularZone3D(
     cx: number,
@@ -630,182 +190,24 @@ export class TerrainGrid {
     substrateId: SubstrateId,
     rng: RngFn
   ): number {
-    const sub = SUBSTRATE_MAP[substrateId];
-    const cohesion = clamp((moistureVal - 0.22) * 1.35, 0, 1) * (1 - sub.collapseSensitivity * 0.75);
-    // Dry sand critical repose threshold ~0.75 cells/cell (~36°); damp cohesive loam holds steeper slopes
-    const maxSlope = 0.75 + cohesion * 1.45;
-
-    const minX = Math.max(2, Math.floor(cx - radius));
-    const maxX = Math.min(GRID_W - 3, Math.ceil(cx + radius));
-    const minZ = Math.max(2, Math.floor(cz - radius));
-    const maxZ = Math.min(GRID_D - 3, Math.ceil(cz + radius));
-    const maxY = Math.min(GRID_H - 3, Math.ceil(cy + radius + 3));
-    const minY = Math.max(2, Math.floor(cy - radius));
-
-    let movedMass = 0;
-    const dirs: ReadonlyArray<readonly [number, number]> = [
-      [-1, 0], [1, 0], [0, -1], [0, 1],
-      [-1, -1], [1, -1], [-1, 1], [1, 1],
-    ];
-
-    // Bottom-up 3D granular cellular relaxation pass
-    for (let y = maxY; y >= minY; y--) {
-      for (let z = minZ; z <= maxZ; z++) {
-        const zOff = z * this.sliceSize;
-        for (let x = minX; x <= maxX; x++) {
-          const vi = zOff + y * GRID_W + x;
-          const mass = this.soil[vi];
-          if (mass < 0.35 || this.rockMask[vi] === 1) continue;
-
-          // Only loose surface/floor grains (exposed to air directly above) avalanche freely
-          if (this.soil[zOff + (y - 1) * GRID_W + x] >= 0.45) continue;
-
-          // Find lowest open 3D neighbor below (y + 1)
-          let bestIdx = -1;
-          let bestRoom = 0;
-          let bestDist = 1;
-          for (let k = 0; k < 8; k++) {
-            const nx = x + dirs[k][0];
-            const nz = z + dirs[k][1];
-            const distH = k < 4 ? 1.0 : 1.414;
-            if (1.0 / distH <= maxSlope * 0.55) continue; // within angle of repose
-            const ni = (nz * GRID_H + (y + 1)) * GRID_W + nx;
-            if (this.rockMask[ni] === 1) continue;
-            const room = 1.0 - this.soil[ni];
-            if (room > bestRoom + 0.05) {
-              bestRoom = room;
-              bestIdx = ni;
-              bestDist = distH;
-            }
-          }
-
-          if (bestIdx !== -1 && bestRoom > 0.25) {
-            const flow = Math.min(mass - 0.15, bestRoom, 0.32 / bestDist);
-            if (flow > 0.02) {
-              this.soil[vi] -= flow;
-              this.soil[bestIdx] += flow;
-              movedMass += flow;
-            }
-          }
-        }
-      }
-    }
-
-    if (movedMass > 0.05) {
-      for (let z = minZ; z <= maxZ; z++) {
-        for (let x = minX; x <= maxX; x++) {
-          this.resyncSurfaceColumn(x, z);
-        }
-      }
-      this.markRegionDirty(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1);
-      this.spawnFineGrains(cx, cy, cz, Math.min(10, Math.ceil(movedMass * 3)), substrateId, rng, 1.2, 0.2);
-      this.surfaceDirty = true;
-      this.terrainVersion++;
-    }
-    return movedMass;
+    return this.granular.relaxGranularZone3D(
+      this,
+      cx,
+      cy,
+      cz,
+      radius,
+      moistureVal,
+      substrateId,
+      rng
+    );
   }
 
   /**
    * Integrate 2-substep swept 3D ballistic gravity, soil-isosurface collision,
-   * bouncing & slope rolling for fine grains, with two-way mass coupling on settle!
+   * bouncing & slope rolling for fine grains.
    */
   public stepFineGrains(dt: number, rng: RngFn): void {
-    const gravity = 28.0;
-    const totalDt = Math.min(dt, 0.04);
-    if (totalDt <= 0) return;
-    const subDt = totalDt * 0.5;
-    const drag = Math.exp(-1.1 * subDt);
-    let anyMoved = false;
-
-    for (let i = 0; i < this.grains.length; i++) {
-      const g = this.grains[i];
-      if (!g.active) continue;
-      anyMoved = true;
-      g.age += totalDt;
-
-      for (let sub = 0; sub < 2 && g.active; sub++) {
-        g.vy += gravity * subDt;
-        g.vx *= drag;
-        g.vz *= drag;
-
-        const nx = g.x + g.vx * subDt;
-        const ny = g.y + g.vy * subDt;
-        const nz = g.z + g.vz * subDt;
-
-        // Tank glass wall collisions
-        if (nx < 1.0 || nx > GRID_W - 2.0) {
-          g.vx = -g.vx * 0.35;
-          g.x = clamp(nx, 1.0, GRID_W - 2.0);
-        } else {
-          g.x = nx;
-        }
-        if (nz < 1.0 || nz > GRID_D - 2.0) {
-          g.vz = -g.vz * 0.35;
-          g.z = clamp(nz, 1.0, GRID_D - 2.0);
-        } else {
-          g.z = nz;
-        }
-        if (ny >= GRID_H - 2.0) {
-          g.y = GRID_H - 2.0;
-          g.vx *= 0.4;
-          g.vz *= 0.4;
-          g.vy = 0;
-          if (Math.abs(g.vx) + Math.abs(g.vz) < 0.25) {
-            g.active = false;
-          }
-          continue;
-        }
-        if (ny < 1.0) {
-          g.y = 1.0;
-          g.vy = Math.abs(g.vy) * 0.3;
-          continue;
-        }
-
-        // Swept collision with 3D soil isosurface
-        const density = this.sampleSoilSmooth(g.x, ny, g.z);
-        if (density >= 0.48) {
-          const gradMag = this.sampleSoilGradientOut(g.x, ny, g.z, gradTmp, 1.0);
-          let snx = 0;
-          let sny = -1;
-          let snz = 0;
-          if (gradMag > 0.02) {
-            snx = -gradTmp.gx / gradMag;
-            sny = -gradTmp.gy / gradMag;
-            snz = -gradTmp.gz / gradMag;
-          }
-          g.x = clamp(g.x + snx * 0.16, 1.0, GRID_W - 2.0);
-          g.y = clamp(ny + sny * 0.16, 1.0, GRID_H - 2.0);
-          g.z = clamp(g.z + snz * 0.16, 1.0, GRID_D - 2.0);
-
-          const vn = g.vx * snx + g.vy * sny + g.vz * snz;
-          if (vn < 0) {
-            const restitution = 0.14;
-            g.vx -= (1 + restitution) * vn * snx;
-            g.vy -= (1 + restitution) * vn * sny;
-            g.vz -= (1 + restitution) * vn * snz;
-            g.vx *= 0.56;
-            g.vz *= 0.56;
-            if (Math.abs(vn) > 2.5) {
-              g.vx += (rng() - 0.5) * 1.1;
-              g.vz += (rng() - 0.5) * 1.1;
-            }
-          }
-          const speed2 = g.vx * g.vx + g.vy * g.vy + g.vz * g.vz;
-          if ((sny < -0.52 && speed2 < 0.75) || g.age > 4.2) {
-            g.vx = 0;
-            g.vy = 0;
-            g.vz = 0;
-            g.active = false;
-          }
-        } else {
-          g.y = ny;
-        }
-      }
-    }
-
-    if (anyMoved) {
-      this.grainsDirty = true;
-    }
+    this.granular.stepFineGrains(this, dt, rng);
   }
 
   public randomGroundedPoint(rng: RngFn): { x: number; y: number; z: number } {
@@ -1131,7 +533,7 @@ export class TerrainGrid {
       this.markRegionDirty(minX, maxX, minY, maxY, minZ, maxZ);
       this.wakeGrainsNear(cx, cy, cz, Math.max(rx, ry, rz) + 2.2);
       const ceilY = clamp(Math.floor(cy - ry - 1), SURFACE_BASE_Y + 2, GRID_H - 4);
-      this.enqueueDisturbed(Math.round(cx), ceilY, Math.round(cz));
+      this.granular.enqueueDisturbed(Math.round(cx), ceilY, Math.round(cz));
       this.terrainVersion++;
     }
     return removed;
@@ -1202,7 +604,7 @@ export class TerrainGrid {
         this.surfaceDirty = true;
       }
       this.markRegionDirty(minX, maxX, minY, maxY, minZ, maxZ);
-      this.enqueueDisturbed(Math.round(cx), Math.round(cy), Math.round(cz));
+      this.granular.enqueueDisturbed(Math.round(cx), Math.round(cy), Math.round(cz));
       this.terrainVersion++;
     }
     return added;
@@ -1283,66 +685,7 @@ export class TerrainGrid {
   }
 
   /**
-   * Mass-conserving 3D talus pile deposition with 3D angle-of-repose spreading
-   * across the 5-column (center + N/S/E/W) footprint on the chamber floor below.
-   */
-  private depositTalusMass3D(
-    cx: number,
-    ceilingY: number,
-    cz: number,
-    totalMass: number
-  ): number {
-    let deposited = 0;
-    const minDepositY = ceilingY + 2;
-    let minYModified = GRID_H;
-    let maxYModified = 0;
-
-    const depositCol = (colX: number, colZ: number, share: number): number => {
-      if (colX < 2 || colX >= GRID_W - 2 || colZ < 2 || colZ >= GRID_D - 2 || share <= 0) {
-        return 0;
-      }
-      const floorY = this.findFloorY(colX, ceilingY + 1, colZ);
-      const startY = clamp(Math.floor(floorY), minDepositY, GRID_H - 3);
-      let rem = share;
-      let colAdded = 0;
-      const zOff = colZ * this.sliceSize;
-      for (let ty = startY; ty >= minDepositY && rem > 1e-6; ty--) {
-        const tIdx = zOff + ty * GRID_W + colX;
-        if (this.rockMask[tIdx] === 1) continue;
-        const room = 1 - this.soil[tIdx];
-        if (room > 1e-6) {
-          const add = Math.min(room, rem);
-          this.soil[tIdx] += add;
-          rem -= add;
-          colAdded += add;
-          if (ty < minYModified) minYModified = ty;
-          if (ty > maxYModified) maxYModified = ty;
-        }
-      }
-      return colAdded;
-    };
-
-    deposited += depositCol(cx, cz, totalMass * 0.48);
-    deposited += depositCol(cx - 1, cz, totalMass * 0.13);
-    deposited += depositCol(cx + 1, cz, totalMass * 0.13);
-    deposited += depositCol(cx, cz - 1, totalMass * 0.13);
-    deposited += depositCol(cx, cz + 1, totalMass * 0.13);
-
-    const leftover = totalMass - deposited;
-    if (leftover > 1e-6) {
-      deposited += depositCol(cx, cz, leftover);
-    }
-
-    if (deposited > 1e-6 && minYModified <= maxYModified) {
-      this.markRegionDirty(cx - 2, cx + 2, minYModified - 1, maxYModified + 1, cz - 2, cz + 2);
-    }
-    return deposited;
-  }
-
-  /**
-   * 3D Granular Geotechnical Settling & Arch Collapse:
-   * Dry or disturbed overhanging tunnel ceilings slump under gravity, conserving exact soil mass
-   * into 3D conical talus piles on the floor below and emitting cascading fine sand grains!
+   * 3D Granular Geotechnical Settling & Arch Collapse delegate.
    */
   public stepGeotechnicalSettling(
     substrateId: SubstrateId,
@@ -1351,86 +694,13 @@ export class TerrainGrid {
     rng: RngFn,
     onParticle: (p: SoilParticle) => void
   ): boolean {
-    const sub = SUBSTRATE_MAP[substrateId];
-    const dryness = clamp((sub.baseMoisture - moisturePct) / 38, 0, 1);
-
-    // 1. Check disturbed voxels from recent excavation/filling first (fast localized settling)
-    while (this.activeQueueCount > 0) {
-      this.activeQueueCount--;
-      const qx = clamp(this.activeQueueX[this.activeQueueCount], 3, GRID_W - 4);
-      const qy = clamp(this.activeQueueY[this.activeQueueCount], SURFACE_BASE_Y + 2, GRID_H - 5);
-      const qz = clamp(this.activeQueueZ[this.activeQueueCount], 3, GRID_D - 4);
-      // Run real 3D angle-of-repose relaxation on disturbed zone first!
-      const localM = sampleMoistureAt(qx, qy, qz);
-      this.relaxGranularZone3D(qx, qy + 2, qz, 3.5, localM, substrateId, rng);
-
-      // Loose dry overhang collapses immediately after disturbance
-      if (localM < 0.48 && sub.collapseSensitivity > 0.1 && rng() < sub.collapseSensitivity * 0.8) {
-        const vi = this.idx(qx, qy, qz);
-        if (
-          this.soil[vi] >= 0.5 &&
-          this.rockMask[vi] === 0 &&
-          this.soil[this.idx(qx, qy + 1, qz)] < 0.5 &&
-          this.soil[this.idx(qx, qy + 2, qz)] < 0.5
-        ) {
-          const prevMass = this.soil[vi];
-          const loosened = prevMass - 0.32;
-          const deposited = this.depositTalusMass3D(qx, qy, qz, loosened);
-          if (deposited > 1e-6) {
-            this.soil[vi] = Math.max(0.32, prevMass - deposited);
-            this.markRegionDirty(qx - 1, qx + 1, qy - 1, qy + 1, qz - 1, qz + 1);
-            this.spawnFineGrains(qx, qy + 0.5, qz, 8, substrateId, rng, 0.9, 0);
-            this.terrainVersion++;
-            return true;
-          }
-        }
-      }
-    }
-
-    // 2. Stochastic global dry-sand ceiling slumping (column scan finds true 3D overhangs)
-    if (sub.collapseSensitivity <= 0.08 || moisturePct > sub.baseMoisture - 4) return false;
-    const chance = sub.collapseSensitivity * dryness * 0.28;
-    if (rng() > chance) return false;
-
-    for (let tries = 0; tries < 24; tries++) {
-      const x = 4 + Math.floor(rng() * (GRID_W - 8));
-      const z = 4 + Math.floor(rng() * (GRID_D - 8));
-      const startY = Math.max(SURFACE_BASE_Y + 3, Math.floor(this.getSurfaceY(x, z)) + 3);
-      for (let y = startY; y < GRID_H - 6; y++) {
-        const vi = this.idx(x, y, z);
-        if (
-          this.soil[vi] >= 0.5 &&
-          this.rockMask[vi] === 0 &&
-          this.soil[this.idx(x, y + 1, z)] < 0.5 &&
-          this.soil[this.idx(x, y + 2, z)] < 0.5 &&
-          sampleMoistureAt(x, y, z) < 0.52
-        ) {
-          const prevMass = this.soil[vi];
-          const loosenedMass = prevMass - 0.35;
-          const deposited = this.depositTalusMass3D(x, y, z, loosenedMass);
-          if (deposited <= 1e-6) continue;
-
-          this.soil[vi] = Math.max(0.35, prevMass - deposited);
-          this.markRegionDirty(x - 1, x + 1, y - 1, y + 1, z - 1, z + 1);
-          this.spawnFineGrains(x, y + 0.4, z, 10, substrateId, rng, 1.0, 0);
-          this.terrainVersion++;
-          onParticle({
-            x,
-            y,
-            z,
-            vx: (rng() - 0.5) * 2.5,
-            vy: 2,
-            vz: (rng() - 0.5) * 2.5,
-            life: 0,
-            maxLife: 0.75,
-            color: sub.strataColors[1],
-            size: 0.2,
-            kind: 'soil',
-          });
-          return true;
-        }
-      }
-    }
-    return false;
+    return this.granular.stepGeotechnicalSettling(
+      this,
+      substrateId,
+      moisturePct,
+      sampleMoistureAt,
+      rng,
+      onParticle
+    );
   }
 }

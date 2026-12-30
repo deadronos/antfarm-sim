@@ -12,7 +12,7 @@ import {
   TOTAL_CHUNKS,
 } from '../../sim/TerrainGrid';
 import { EDGE_TABLE, TRI_TABLE } from '../marchingCubesTables';
-import { gridToWorld, gridToWorldOut, WORLD_D, WORLD_H, WORLD_W, worldToGrid } from '../marchingSquaresSoil';
+import { gridToWorld, gridToWorldOut, WORLD_D, WORLD_H, WORLD_W, worldToGrid } from '../worldCoords';
 
 describe('volumetricSoil coordinate mapping & chunk bounds', () => {
   it('round-trips gridToWorldOut and worldToGrid accurately across corners and interior points', () => {

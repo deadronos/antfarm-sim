@@ -84,7 +84,7 @@ const VALID_LOG_CATEGORIES = new Set<FieldLogEntry['category']>([
   'alarm',
 ]);
 
-export interface SerializedColonyV1 {
+export interface SerializedColonyV2 {
   schemaVersion: 2;
   savedAt: string;
   config: ColonyConfig;
@@ -156,6 +156,9 @@ export interface SerializedColonyV1 {
   };
   activeGrains?: GranularGrain[];
 }
+
+/** @deprecated Renamed to SerializedColonyV2 to match schemaVersion 2. */
+export type SerializedColonyV1 = SerializedColonyV2;
 
 // ---------------------------------------------------------------------------
 // Compact RLE + Base64 encoding for Float32Array / Uint8Array fields
@@ -240,7 +243,7 @@ function decodeFloatGrid(b64: string, target: Float32Array): boolean {
 // Colony Serialization & Deserialization (with schema guard)
 // ---------------------------------------------------------------------------
 
-export function serializeColony(engine: AntColonyEngine): SerializedColonyV1 {
+export function serializeColony(engine: AntColonyEngine): SerializedColonyV2 {
   const surfaceY: number[] = new Array(engine.surfaceY.length);
   for (let i = 0; i < engine.surfaceY.length; i++) {
     surfaceY[i] = Math.round(engine.surfaceY[i] * 100) / 100;
@@ -370,9 +373,6 @@ function sanitizeAnt(raw: unknown, idx: number): { ok: true; value: AntEntity } 
     'normX',
     'normY',
     'normZ',
-    'renderFlip',
-    'surfaceNormalAngle',
-    'wallRoll',
     'wallSlideDir',
     'stuckTimer',
     'anchorX',
@@ -422,9 +422,6 @@ function sanitizeAnt(raw: unknown, idx: number): { ok: true; value: AntEntity } 
       normX: raw.normX as number,
       normY: raw.normY as number,
       normZ: raw.normZ as number,
-      renderFlip: raw.renderFlip as number,
-      surfaceNormalAngle: raw.surfaceNormalAngle as number,
-      wallRoll: raw.wallRoll as number,
       wallSlideDir: raw.wallSlideDir as number,
       stuckTimer: Math.max(0, raw.stuckTimer as number),
       anchorX: clamp(raw.anchorX as number, 0, GRID_W),

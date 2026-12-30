@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { GRID_H, SURFACE_BASE_Y } from '../sim/config';
-import { gridToWorldOut, WORLD_D, WORLD_H, WORLD_W } from './marchingSquaresSoil';
+import { gridToWorldOut, WORLD_D, WORLD_H, WORLD_W } from './worldCoords';
 
 export interface TerrariumEnclosure {
   group: THREE.Group;

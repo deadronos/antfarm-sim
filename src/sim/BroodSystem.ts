@@ -1,3 +1,4 @@
+import { findChamberByKind } from './chambers';
 import { GRID_D, GRID_W, SPECIES_MAP } from './config';
 import { FieldSystem } from './FieldSystem';
 import { clamp } from './math';
@@ -96,8 +97,8 @@ export class BroodSystem {
   }
 
   public update(dt: number, ctx: BroodUpdateContext): void {
-    const nursery = ctx.chambers[1] || ctx.chambers[0];
-    const queenChamber = ctx.chambers[0];
+    const queenChamber = findChamberByKind(ctx.chambers, 'queen', 0);
+    const nursery = findChamberByKind(ctx.chambers, 'nursery', 1) ?? queenChamber;
     if (!nursery || !queenChamber) return;
 
     // Emit 3D brood pheromone around nursery

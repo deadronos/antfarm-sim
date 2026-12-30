@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { labAudio } from '../audio/labAudio';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { FIELD_D, FIELD_H, FIELD_W, GRID_D, GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
@@ -14,21 +13,19 @@ import {
   ToolMode,
 } from '../sim/types';
 import { AntInstancedRenderer } from './antInstancedRenderer';
+import { EntityInstancedPool } from './EntityInstancedPool';
+import { TerrariumLighting } from './TerrariumLighting';
+import { buildTerrariumEnclosure, TerrariumEnclosure } from './terrariumProps';
+import { ChunkedVolumetricSoil } from './volumetricSoil';
 import {
-  ChunkedVolumetricSoil,
   gridToWorld,
   gridToWorldOut,
   WORLD_D,
   WORLD_H,
   WORLD_W,
   worldToGrid,
-} from './marchingSquaresSoil';
-import { buildTerrariumEnclosure, TerrariumEnclosure } from './terrariumProps';
+} from './worldCoords';
 
-const MAX_BROOD = 64;
-const MAX_WASTE = 48;
-const MAX_FOOD = 64;
-const MAX_PARTICLES = 240;
 const MAX_PHEROMONE_MOTES = 1800;
 
 export interface ProjectedChamberPin {
@@ -70,12 +67,7 @@ export class TerrariumSceneController {
   private readonly controls: OrbitControls;
 
   // Lights
-  private readonly hemiLight: THREE.HemisphereLight;
-  private readonly sunLight: THREE.DirectionalLight;
-  private readonly rimLight: THREE.DirectionalLight;
-  private readonly cavityFill: THREE.PointLight;
-  private readonly backFill: THREE.PointLight;
-  private readonly redLamp: THREE.SpotLight;
+  private readonly lighting: TerrariumLighting;
 
   // Scene objects & GPU resources
   private readonly deskGeo: THREE.PlaneGeometry;
@@ -99,28 +91,7 @@ export class TerrariumSceneController {
   private readonly selectRingGeo: THREE.RingGeometry;
   private readonly selectRingMat: THREE.MeshBasicMaterial;
   private readonly selectRing: THREE.Mesh;
-  private readonly eggGeo: THREE.SphereGeometry;
-  private readonly eggMat: THREE.MeshPhysicalMaterial;
-  private readonly eggInst: THREE.InstancedMesh;
-  private readonly larvaMat: THREE.MeshPhysicalMaterial;
-  private readonly larvaInst: THREE.InstancedMesh;
-  private readonly pupaMat: THREE.MeshStandardMaterial;
-  private readonly pupaInst: THREE.InstancedMesh;
-  private readonly wasteGeo: THREE.CapsuleGeometry;
-  private readonly wasteMat: THREE.MeshStandardMaterial;
-  private readonly wasteInst: THREE.InstancedMesh;
-  private readonly honeydewGeo: THREE.SphereGeometry;
-  private readonly honeydewMat: THREE.MeshPhysicalMaterial;
-  private readonly honeydewInst: THREE.InstancedMesh;
-  private readonly seedMat: THREE.MeshStandardMaterial;
-  private readonly seedInst: THREE.InstancedMesh;
-  private readonly proteinMat: THREE.MeshPhysicalMaterial;
-  private readonly proteinInst: THREE.InstancedMesh;
-  private readonly leafMat: THREE.MeshStandardMaterial;
-  private readonly leafInst: THREE.InstancedMesh;
-  private readonly partGeo: THREE.DodecahedronGeometry;
-  private readonly partMat: THREE.MeshStandardMaterial;
-  private readonly partInst: THREE.InstancedMesh;
+  private readonly entityPool: EntityInstancedPool;
   private readonly moteGeo: THREE.BufferGeometry;
   private readonly moteMat: THREE.PointsMaterial;
   private readonly dustMotes: THREE.Points;
@@ -151,21 +122,11 @@ export class TerrariumSceneController {
   private readonly posTmp = new THREE.Vector3();
   private readonly desiredPosTmp = new THREE.Vector3();
   private readonly projVec = new THREE.Vector3();
-  private readonly bgNormal: THREE.Color;
-  private readonly bgRed = new THREE.Color(0x140405);
-  private readonly bgCur: THREE.Color;
-  private readonly sunNormalCol = new THREE.Color(0xfff1d6);
-  private readonly sunRedCol = new THREE.Color(0xff281c);
-  private readonly hemiSkyNormal = new THREE.Color(0xf6f4ee);
-  private readonly hemiSkyRed = new THREE.Color(0x7a1210);
-  private readonly hemiGndNormal = new THREE.Color(0x3b2d22);
-  private readonly hemiGndRed = new THREE.Color(0x1f0505);
 
   private lastTime = performance.now();
   private rafId = 0;
   private overlayFrame = 0;
   private labelFrame = 0;
-  private redBlend = 0;
   private readonly resizeObserver: ResizeObserver;
   private contextLost = false;
   private disposed = false;
@@ -175,12 +136,7 @@ export class TerrariumSceneController {
     this.state = { ...initialState };
 
     const previewMode = initialState.previewMode;
-    this.bgNormal = new THREE.Color(previewMode ? 0x16181c : 0x111317);
-    this.bgCur = this.bgNormal.clone();
-
     this.scene = new THREE.Scene();
-    this.scene.background = this.bgNormal.clone();
-    this.scene.fog = new THREE.FogExp2(previewMode ? 0x16181c : 0x111317, 0.011);
 
     const width = container.clientWidth || 960;
     const height = container.clientHeight || 600;
@@ -238,39 +194,7 @@ export class TerrariumSceneController {
     this.controls.addEventListener('start', this.onControlStart);
 
     // --- LIGHTING RIG (360° museum illumination for interior 3D cavities) ---
-    this.hemiLight = new THREE.HemisphereLight(0xf6f4ee, 0x3b2d22, 0.72);
-    this.scene.add(this.hemiLight);
-
-    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 2.0);
-    this.sunLight.position.set(10, 15, 13);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
-    this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 42;
-    this.sunLight.shadow.camera.left = -13;
-    this.sunLight.shadow.camera.right = 13;
-    this.sunLight.shadow.camera.top = 12;
-    this.sunLight.shadow.camera.bottom = -12;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.04;
-    this.scene.add(this.sunLight);
-
-    this.rimLight = new THREE.DirectionalLight(0xc2d8ff, 0.7);
-    this.rimLight.position.set(-12, 7, -10);
-    this.scene.add(this.rimLight);
-
-    this.cavityFill = new THREE.PointLight(0xffdfb8, 1.45, 26, 1.3);
-    this.cavityFill.position.set(0, 0.5, 7.5);
-    this.scene.add(this.cavityFill);
-
-    this.backFill = new THREE.PointLight(0xdbeafe, 0.85, 26, 1.4);
-    this.backFill.position.set(-2, 0.8, -7.8);
-    this.scene.add(this.backFill);
-
-    this.redLamp = new THREE.SpotLight(0xff261b, 0, 34, Math.PI * 0.45, 0.55, 1.2);
-    this.redLamp.position.set(0, 6.5, 12.5);
-    this.scene.add(this.redLamp);
-    this.scene.add(this.redLamp.target);
+    this.lighting = new TerrariumLighting(this.scene, previewMode);
 
     // Laboratory workbench tabletop
     this.deskGeo = new THREE.PlaneGeometry(80, 80);
@@ -359,103 +283,9 @@ export class TerrariumSceneController {
     this.selectRing.renderOrder = 22;
     terrariumGroup.add(this.selectRing);
 
-    // 5. Instanced sculpted brood
-    this.eggGeo = new THREE.SphereGeometry(0.055, 10, 8);
-    this.eggGeo.scale(1.45, 0.88, 0.88);
-    this.eggMat = new THREE.MeshPhysicalMaterial({
-      color: 0xfefcf5,
-      roughness: 0.22,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.12,
-    });
-    this.eggInst = new THREE.InstancedMesh(this.eggGeo, this.eggMat, MAX_BROOD);
-    terrariumGroup.add(this.eggInst);
-
-    const larvaFallback = new THREE.CapsuleGeometry(0.055, 0.11, 5, 8);
-    larvaFallback.rotateZ(Math.PI / 2);
-    this.larvaMat = new THREE.MeshPhysicalMaterial({
-      color: 0xf6ebd2,
-      roughness: 0.44,
-      clearcoat: 0.25,
-    });
-    this.larvaInst = new THREE.InstancedMesh(larvaFallback, this.larvaMat, MAX_BROOD);
-    terrariumGroup.add(this.larvaInst);
-
-    const pupaFallback = new THREE.CapsuleGeometry(0.068, 0.13, 5, 8);
-    pupaFallback.rotateZ(Math.PI / 2);
-    this.pupaMat = new THREE.MeshStandardMaterial({
-      color: 0xd9bb8e,
-      roughness: 0.88,
-      metalness: 0.0,
-    });
-    this.pupaInst = new THREE.InstancedMesh(pupaFallback, this.pupaMat, MAX_BROOD);
-    terrariumGroup.add(this.pupaInst);
-
-    // 5b. Instanced organic waste / deceased ants
-    this.wasteGeo = new THREE.CapsuleGeometry(0.062, 0.13, 5, 8);
-    this.wasteGeo.rotateZ(Math.PI / 2);
-    this.wasteMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.78,
-      metalness: 0.05,
-    });
-    this.wasteInst = new THREE.InstancedMesh(this.wasteGeo, this.wasteMat, MAX_WASTE);
-    terrariumGroup.add(this.wasteInst);
-
-    // 6. Instanced sculpted food drops
-    this.honeydewGeo = new THREE.SphereGeometry(0.22, 14, 12);
-    this.honeydewMat = new THREE.MeshPhysicalMaterial({
-      color: 0xf59e0b,
-      roughness: 0.08,
-      metalness: 0.02,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
-      transparent: true,
-      opacity: 0.92,
-    });
-    this.honeydewInst = new THREE.InstancedMesh(this.honeydewGeo, this.honeydewMat, MAX_FOOD);
-    terrariumGroup.add(this.honeydewInst);
-
-    const seedFallback = new THREE.SphereGeometry(0.18, 10, 8);
-    seedFallback.scale(1.25, 0.65, 0.8);
-    this.seedMat = new THREE.MeshStandardMaterial({
-      color: 0xe6b655,
-      roughness: 0.62,
-      metalness: 0.02,
-    });
-    this.seedInst = new THREE.InstancedMesh(seedFallback, this.seedMat, MAX_FOOD);
-    terrariumGroup.add(this.seedInst);
-
-    const proteinFallback = new THREE.DodecahedronGeometry(0.18, 1);
-    this.proteinMat = new THREE.MeshPhysicalMaterial({
-      color: 0xe58678,
-      roughness: 0.42,
-      clearcoat: 0.28,
-    });
-    this.proteinInst = new THREE.InstancedMesh(proteinFallback, this.proteinMat, MAX_FOOD);
-    terrariumGroup.add(this.proteinInst);
-
-    const leafFallback = new THREE.PlaneGeometry(0.55, 0.36);
-    leafFallback.rotateX(-Math.PI / 2);
-    this.leafMat = new THREE.MeshStandardMaterial({
-      color: 0x52c468,
-      roughness: 0.54,
-      metalness: 0.02,
-      side: THREE.DoubleSide,
-    });
-    this.leafInst = new THREE.InstancedMesh(leafFallback, this.leafMat, MAX_FOOD);
-    terrariumGroup.add(this.leafInst);
-
-    this.loadSculptedEntityMeshes();
-
-    // 7. Instanced mist / nectar particles
-    this.partGeo = new THREE.DodecahedronGeometry(0.11, 0);
-    this.partMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.65,
-    });
-    this.partInst = new THREE.InstancedMesh(this.partGeo, this.partMat, MAX_PARTICLES);
-    terrariumGroup.add(this.partInst);
+    // 5. Instanced sculpted brood, waste, food drops, and particles
+    this.entityPool = new EntityInstancedPool();
+    terrariumGroup.add(this.entityPool.group);
 
     // Ambient studio dust motes
     const moteCount = 55;
@@ -573,33 +403,8 @@ export class TerrariumSceneController {
     this.reticleMat.dispose();
     this.selectRingGeo.dispose();
     this.selectRingMat.dispose();
-    this.eggInst.dispose();
-    this.eggGeo.dispose();
-    this.eggMat.dispose();
-    this.larvaInst.geometry.dispose();
-    this.larvaInst.dispose();
-    this.larvaMat.dispose();
-    this.pupaInst.geometry.dispose();
-    this.pupaInst.dispose();
-    this.pupaMat.dispose();
-    this.wasteInst.dispose();
-    this.wasteGeo.dispose();
-    this.wasteMat.dispose();
-    this.honeydewInst.dispose();
-    this.honeydewGeo.dispose();
-    this.honeydewMat.dispose();
-    this.seedInst.geometry.dispose();
-    this.seedInst.dispose();
-    this.seedMat.dispose();
-    this.proteinInst.geometry.dispose();
-    this.proteinInst.dispose();
-    this.proteinMat.dispose();
-    this.leafInst.geometry.dispose();
-    this.leafInst.dispose();
-    this.leafMat.dispose();
-    this.partInst.dispose();
-    this.partGeo.dispose();
-    this.partMat.dispose();
+    this.entityPool.dispose();
+    this.lighting.dispose();
     this.moteGeo.dispose();
     this.moteMat.dispose();
     this.deskGeo.dispose();
@@ -615,60 +420,6 @@ export class TerrariumSceneController {
     this.reducedMotion = e.matches;
     this.controls.autoRotate = this.state.previewMode && !this.reducedMotion;
   };
-
-  private loadSculptedEntityMeshes(): void {
-    const loader = new GLTFLoader();
-    const base = import.meta.env.BASE_URL || './';
-    const targets: Array<{
-      file: string;
-      inst: THREE.InstancedMesh;
-      mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
-    }> = [
-      { file: 'brood_larva.glb', inst: this.larvaInst, mat: this.larvaMat },
-      { file: 'brood_pupa.glb', inst: this.pupaInst, mat: this.pupaMat },
-      { file: 'food_seed.glb', inst: this.seedInst, mat: this.seedMat },
-      { file: 'food_protein.glb', inst: this.proteinInst, mat: this.proteinMat },
-      { file: 'food_leaf.glb', inst: this.leafInst, mat: this.leafMat },
-    ];
-
-    for (const { file, inst, mat } of targets) {
-      loader.load(
-        `${base}models/${file}`,
-        (gltf) => {
-          let loadedGeo: THREE.BufferGeometry | null = null;
-          gltf.scene.traverse((obj) => {
-            const mesh = obj as THREE.Mesh;
-            if (!mesh.isMesh) return;
-            if (!loadedGeo && mesh.geometry) {
-              loadedGeo = mesh.geometry;
-            } else if (mesh.geometry) {
-              mesh.geometry.dispose();
-            }
-            if (Array.isArray(mesh.material)) {
-              for (const m of mesh.material) m.dispose();
-            } else if (mesh.material) {
-              mesh.material.dispose();
-            }
-          });
-          if (!loadedGeo) return;
-          if (this.disposed) {
-            (loadedGeo as THREE.BufferGeometry).dispose();
-            return;
-          }
-          const prevGeo = inst.geometry;
-          inst.geometry = loadedGeo;
-          prevGeo.dispose();
-          mat.color.setHex(0xffffff);
-          mat.vertexColors = true;
-          mat.needsUpdate = true;
-        },
-        undefined,
-        () => {
-          // Keep procedural fallback
-        }
-      );
-    }
-  }
 
   private readonly onControlStart = (): void => {
     this.camGoalPos = null;
@@ -1098,8 +849,8 @@ export class TerrariumSceneController {
     }
 
     // 3. Circadian daylight + Red-Spectrum Entomology Darkroom Lamp + Glass Condensation
-    this.updateLighting(eng, isRed, realDt);
-    this.enclosure.updateCondensation(eng.moisturePct, this.redBlend, realDt);
+    this.lighting.update(eng, isRed, realDt);
+    this.enclosure.updateCondensation(eng.moisturePct, this.lighting.redBlend, realDt);
 
     // 4. Living 3D Fungus Garden for Atta cephalotes
     const spec = SPECIES_MAP[eng.speciesId];
@@ -1158,7 +909,7 @@ export class TerrariumSceneController {
     }
 
     // 8. Update instanced brood, waste, food, and particles
-    this.updateInstancedEntities(eng);
+    this.entityPool.update(eng);
 
     if (!this.reducedMotion) {
       this.dustMotes.rotation.y = now * 0.00004;
@@ -1211,148 +962,4 @@ export class TerrariumSceneController {
       this.state.onChamberPinsChange?.([]);
     }
   };
-
-  private updateLighting(eng: AntColonyEngine, isRed: boolean, realDt: number): void {
-    this.redBlend += ((isRed ? 1 : 0) - this.redBlend) * Math.min(1, realDt * 6);
-    const sunAngle = ((eng.timeOfDayHours - 6) / 12) * Math.PI;
-    const daylight = Math.max(0.28, Math.sin(sunAngle) * 0.72 + 0.45);
-    this.sunLight.position.set(
-      Math.cos(sunAngle) * 14,
-      Math.max(6, Math.sin(sunAngle) * 16 + 5),
-      12
-    );
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.88, 0.05, this.redBlend);
-    this.bgCur.copy(this.bgNormal).lerp(this.bgRed, this.redBlend);
-    (this.scene.background as THREE.Color).copy(this.bgCur);
-    if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.color.copy(this.bgCur);
-
-    this.sunLight.color.copy(this.sunNormalCol).lerp(this.sunRedCol, this.redBlend);
-    this.sunLight.intensity = THREE.MathUtils.lerp(2.1 * daylight, 1.15, this.redBlend);
-    this.hemiLight.color.copy(this.hemiSkyNormal).lerp(this.hemiSkyRed, this.redBlend);
-    this.hemiLight.groundColor.copy(this.hemiGndNormal).lerp(this.hemiGndRed, this.redBlend);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.65 * daylight + 0.16, 0.42, this.redBlend);
-    this.rimLight.intensity = THREE.MathUtils.lerp(0.7, 0.02, this.redBlend);
-    this.cavityFill.color.setHex(this.redBlend > 0.35 ? 0xff2216 : 0xffdfb8);
-    this.cavityFill.intensity = THREE.MathUtils.lerp(1.4, 3.8, this.redBlend);
-    this.backFill.intensity = THREE.MathUtils.lerp(0.85, 0.12, this.redBlend);
-    this.redLamp.intensity = this.redBlend * 42;
-  }
-
-  private updateInstancedEntities(eng: AntColonyEngine, maxVisibleGz = Infinity): void {
-    const dummy = this.dummy;
-    const colorTmp = this.colorTmp;
-    const posTmp = this.posTmp;
-
-    // Brood
-    let eggIdx = 0;
-    let larvaIdx = 0;
-    let pupaIdx = 0;
-    for (let i = 0; i < eng.brood.length; i++) {
-      const b = eng.brood[i];
-      if (b.carriedByAntId !== null || b.z > maxVisibleGz) continue;
-      gridToWorldOut(b.x, b.y, b.z, posTmp);
-      dummy.position.copy(posTmp);
-      dummy.rotation.set(0.2, (b.id % 7) * 0.35, (b.id % 5) * 0.4);
-      if (b.stage === 'egg' && eggIdx < MAX_BROOD) {
-        dummy.scale.setScalar(0.82);
-        dummy.updateMatrix();
-        this.eggInst.setMatrixAt(eggIdx++, dummy.matrix);
-      } else if (b.stage === 'larva' && larvaIdx < MAX_BROOD) {
-        dummy.scale.setScalar(0.95 + b.progress * 0.25);
-        dummy.updateMatrix();
-        this.larvaInst.setMatrixAt(larvaIdx++, dummy.matrix);
-      } else if (b.stage === 'pupa' && pupaIdx < MAX_BROOD) {
-        dummy.scale.setScalar(1.05);
-        dummy.updateMatrix();
-        this.pupaInst.setMatrixAt(pupaIdx++, dummy.matrix);
-      }
-    }
-    this.eggInst.count = eggIdx;
-    this.eggInst.instanceMatrix.needsUpdate = true;
-    this.larvaInst.count = larvaIdx;
-    this.larvaInst.instanceMatrix.needsUpdate = true;
-    this.pupaInst.count = pupaIdx;
-    this.pupaInst.instanceMatrix.needsUpdate = true;
-
-    // Waste / deceased ants
-    let wIdx = 0;
-    for (let i = 0; i < eng.wasteItems.length && wIdx < MAX_WASTE; i++) {
-      const w = eng.wasteItems[i];
-      if (w.carriedByAntId !== null || w.z > maxVisibleGz) continue;
-      gridToWorldOut(w.x, w.y, w.z, posTmp);
-      dummy.position.copy(posTmp);
-      dummy.rotation.set(0.3, (w.id % 9) * 0.45, (w.id % 6) * 0.3);
-      const decayScale = Math.max(0.45, 1 - w.decay * 0.55);
-      dummy.scale.setScalar(decayScale);
-      dummy.updateMatrix();
-      this.wasteInst.setMatrixAt(wIdx, dummy.matrix);
-      colorTmp.setHex(w.inCompost ? 0x3b3129 : 0x524236);
-      this.wasteInst.setColorAt(wIdx, colorTmp);
-      wIdx++;
-    }
-    this.wasteInst.count = wIdx;
-    this.wasteInst.instanceMatrix.needsUpdate = true;
-    if (this.wasteInst.instanceColor) this.wasteInst.instanceColor.needsUpdate = true;
-
-    // Sculpted Food Drops
-    let hIdx = 0;
-    let sIdx = 0;
-    let prIdx = 0;
-    let lIdx = 0;
-    const fCount = Math.min(eng.foodDrops.length, MAX_FOOD);
-    for (let i = 0; i < fCount; i++) {
-      const f = eng.foodDrops[i];
-      if (f.z > maxVisibleGz) continue;
-      gridToWorldOut(f.x, f.y, f.z, posTmp);
-      const ratio = Math.max(0.42, f.amount / f.maxAmount);
-      dummy.position.set(posTmp.x, posTmp.y + 0.05, posTmp.z);
-      if (f.kind === 'honeydew' && hIdx < MAX_FOOD) {
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(ratio * 1.05, ratio * 0.68, ratio * 1.05);
-        dummy.updateMatrix();
-        this.honeydewInst.setMatrixAt(hIdx++, dummy.matrix);
-      } else if (f.kind === 'seed' && sIdx < MAX_FOOD) {
-        dummy.rotation.set(0.18, i * 0.85, 0.32);
-        dummy.scale.setScalar(ratio * 1.1);
-        dummy.updateMatrix();
-        this.seedInst.setMatrixAt(sIdx++, dummy.matrix);
-      } else if (f.kind === 'protein' && prIdx < MAX_FOOD) {
-        dummy.rotation.set(0.12, i * 0.65, 0.08);
-        dummy.scale.setScalar(ratio * 1.08);
-        dummy.updateMatrix();
-        this.proteinInst.setMatrixAt(prIdx++, dummy.matrix);
-      } else if (f.kind === 'leaf' && lIdx < MAX_FOOD) {
-        dummy.rotation.set(0.24, i * 1.15, 0.16);
-        dummy.scale.setScalar(ratio * 1.18);
-        dummy.updateMatrix();
-        this.leafInst.setMatrixAt(lIdx++, dummy.matrix);
-      }
-    }
-    this.honeydewInst.count = hIdx;
-    this.honeydewInst.instanceMatrix.needsUpdate = true;
-    this.seedInst.count = sIdx;
-    this.seedInst.instanceMatrix.needsUpdate = true;
-    this.proteinInst.count = prIdx;
-    this.proteinInst.instanceMatrix.needsUpdate = true;
-    this.leafInst.count = lIdx;
-    this.leafInst.instanceMatrix.needsUpdate = true;
-
-    // Particles (mist / nectar / bursts)
-    const pCount = Math.min(eng.particles.length, MAX_PARTICLES);
-    this.partInst.count = pCount;
-    for (let i = 0; i < pCount; i++) {
-      const p = eng.particles[i];
-      gridToWorldOut(p.x, p.y, p.z, posTmp);
-      const fade = Math.max(0.05, 1 - p.life / p.maxLife);
-      dummy.position.copy(posTmp);
-      dummy.rotation.set(p.life * 6, p.life * 4, 0);
-      dummy.scale.setScalar(p.size * fade * 2.2);
-      dummy.updateMatrix();
-      this.partInst.setMatrixAt(i, dummy.matrix);
-      colorTmp.setHex(p.color);
-      this.partInst.setColorAt(i, colorTmp);
-    }
-    this.partInst.instanceMatrix.needsUpdate = true;
-    if (this.partInst.instanceColor) this.partInst.instanceColor.needsUpdate = true;
-  }
 }

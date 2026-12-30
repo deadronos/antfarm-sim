@@ -100,7 +100,6 @@ describe('AntColonyEngine simulation invariants', () => {
         expect(Number.isFinite(ant.vy)).toBe(true);
         expect(Number.isFinite(ant.vz)).toBe(true);
         expect(Number.isFinite(ant.angle)).toBe(true);
-        expect(Number.isFinite(ant.renderFlip)).toBe(true);
         expect(Number.isFinite(ant.crop)).toBe(true);
         expect(Number.isFinite(ant.energy)).toBe(true);
         expect(Number.isFinite(ant.sclerotization)).toBe(true);

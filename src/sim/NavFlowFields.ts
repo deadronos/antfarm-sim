@@ -1,3 +1,4 @@
+import { findChamberByKind } from './chambers';
 import { FIELD_D, FIELD_H, FIELD_W, GRID_D, GRID_H, GRID_W } from './config';
 import { clamp, dist3 } from './math';
 import { TerrainGrid } from './TerrainGrid';
@@ -112,8 +113,8 @@ export class NavFlowFields {
       return null;
     }
     if (ant.task === 'tending_brood' || ant.task === 'carrying_brood') {
-      const qc = chambers[0];
-      const nc = chambers[1];
+      const qc = findChamberByKind(chambers, 'queen', 0);
+      const nc = findChamberByKind(chambers, 'nursery', 1);
       if (qc && dist3(ant.targetX, ant.targetY, ant.targetZ, qc.x, qc.y, qc.z) < 12) {
         return this.distToQueen;
       }
@@ -126,13 +127,18 @@ export class NavFlowFields {
       return this.distToFungus;
     }
     if (ant.task === 'patrolling' && chambers.length >= 3) {
-      const dQ = dist3(ant.targetX, ant.targetY, ant.targetZ, chambers[0].x, chambers[0].y, chambers[0].z);
-      const dN = dist3(ant.targetX, ant.targetY, ant.targetZ, chambers[1].x, chambers[1].y, chambers[1].z);
-      const dG = dist3(ant.targetX, ant.targetY, ant.targetZ, chambers[2].x, chambers[2].y, chambers[2].z);
-      if (dQ <= dN && dQ <= dG && dQ < 12) return this.distToQueen;
-      if (dN <= dG && dN < 12) return this.distToNursery;
-      if (dG < 12) return this.distToGranary;
-      return this.distToSurface;
+      const qc = findChamberByKind(chambers, 'queen', 0);
+      const nc = findChamberByKind(chambers, 'nursery', 1);
+      const gc = findChamberByKind(chambers, 'granary', 2);
+      if (qc && nc && gc) {
+        const dQ = dist3(ant.targetX, ant.targetY, ant.targetZ, qc.x, qc.y, qc.z);
+        const dN = dist3(ant.targetX, ant.targetY, ant.targetZ, nc.x, nc.y, nc.z);
+        const dG = dist3(ant.targetX, ant.targetY, ant.targetZ, gc.x, gc.y, gc.z);
+        if (dQ <= dN && dQ <= dG && dQ < 12) return this.distToQueen;
+        if (dN <= dG && dN < 12) return this.distToNursery;
+        if (dG < 12) return this.distToGranary;
+        return this.distToSurface;
+      }
     }
     return null;
   }
@@ -196,11 +202,11 @@ export class NavFlowFields {
     );
     this.computeBfs3D(surfaceSeeds, this.distToSurface);
 
-    const queen = chambers[0];
-    const nursery = chambers[1] || queen;
-    const granary = chambers[2] || queen;
-    const fungus = chambers.find((c) => c.kind === 'fungus') || chambers[3] || queen;
-    const compost = chambers.find((c) => c.kind === 'compost') || chambers[3] || queen;
+    const queen = findChamberByKind(chambers, 'queen', 0);
+    const nursery = findChamberByKind(chambers, 'nursery', 1) ?? queen;
+    const granary = findChamberByKind(chambers, 'granary', 2) ?? queen;
+    const fungus = findChamberByKind(chambers, 'fungus', 3) ?? queen;
+    const compost = findChamberByKind(chambers, 'compost', 3) ?? queen;
 
     if (queen) {
       const qy = terrain.findFloorY(queen.x, queen.y, queen.z) - 1.0;

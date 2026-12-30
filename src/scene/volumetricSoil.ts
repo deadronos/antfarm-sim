@@ -12,56 +12,9 @@ import {
   MAX_FINE_GRAINS,
   TOTAL_CHUNKS,
 } from '../sim/TerrainGrid';
+import { GlassCrossSectionCap, hexToRgb, lerpRgb } from './GlassCrossSectionCap';
 import { CORNER_OFFSETS, EDGE_CORNERS, EDGE_TABLE, TRI_TABLE } from './marchingCubesTables';
-
-/** Full 3D volumetric glass terrarium dimensions (35 x 26.5 x 25 cm) */
-export const WORLD_W = 14.0;
-export const WORLD_H = 10.6;
-export const WORLD_D = 10.0;
-
-export function gridToWorldOut(
-  gx: number,
-  gy: number,
-  gz: number,
-  out: THREE.Vector3
-): THREE.Vector3 {
-  return out.set(
-    (gx / GRID_W - 0.5) * WORLD_W,
-    (0.5 - gy / GRID_H) * WORLD_H,
-    (gz / GRID_D - 0.5) * WORLD_D
-  );
-}
-
-export function gridToWorld(gx: number, gy: number, gz = GRID_D * 0.5): THREE.Vector3 {
-  return gridToWorldOut(gx, gy, gz, new THREE.Vector3());
-}
-
-export function worldToGrid(
-  wx: number,
-  wy: number,
-  wz = 0
-): { gx: number; gy: number; gz: number } {
-  const gx = (wx / WORLD_W + 0.5) * GRID_W;
-  const gy = (0.5 - wy / WORLD_H) * GRID_H;
-  const gz = (wz / WORLD_D + 0.5) * GRID_D;
-  return { gx, gy, gz };
-}
-
-function hexToRgb(hex: number): [number, number, number] {
-  return [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255];
-}
-
-function lerpRgb(
-  a: [number, number, number],
-  b: [number, number, number],
-  t: number
-): [number, number, number] {
-  return [
-    a[0] + (b[0] - a[0]) * t,
-    a[1] + (b[1] - a[1]) * t,
-    a[2] + (b[2] - a[2]) * t,
-  ];
-}
+import { gridToWorldOut, WORLD_D, WORLD_H, WORLD_W } from './worldCoords';
 
 /**
  * High-fidelity PBR Granular Earth material patched with a 3D world-space
@@ -767,17 +720,33 @@ export class ChunkedVolumetricSoil {
             const e1 = tri[i + 1];
             const e2 = tri[i + 2];
 
-            const ax = evX[e0], ay = evY[e0], az = evZ[e0];
-            const bx = evX[e1], by = evY[e1], bz = evZ[e1];
-            const cxv = evX[e2], cyv = evY[e2], czv = evZ[e2];
+            const ax = evX[e0],
+              ay = evY[e0],
+              az = evZ[e0];
+            const bx = evX[e1],
+              by = evY[e1],
+              bz = evZ[e1];
+            const cxv = evX[e2],
+              cyv = evY[e2],
+              czv = evZ[e2];
 
-            const n0x = enX[e0], n0y = enY[e0], n0z = enZ[e0];
-            const n1x = enX[e1], n1y = enY[e1], n1z = enZ[e1];
-            const n2x = enX[e2], n2y = enY[e2], n2z = enZ[e2];
+            const n0x = enX[e0],
+              n0y = enY[e0],
+              n0z = enZ[e0];
+            const n1x = enX[e1],
+              n1y = enY[e1],
+              n1z = enZ[e1];
+            const n2x = enX[e2],
+              n2y = enY[e2],
+              n2z = enZ[e2];
 
             // Guarantee outward winding into air cavity using analytical outward normal
-            const ux = bx - ax, uy = by - ay, uz = bz - az;
-            const vx = cxv - ax, vy = cyv - ay, vz = czv - az;
+            const ux = bx - ax,
+              uy = by - ay,
+              uz = bz - az;
+            const vx = cxv - ax,
+              vy = cyv - ay,
+              vz = czv - az;
             const fx = uy * vz - uz * vy;
             const fy = uz * vx - ux * vz;
             const fz = ux * vy - uy * vx;
@@ -794,17 +763,29 @@ export class ChunkedVolumetricSoil {
               positions.push(ax, ay, az, bx, by, bz, cxv, cyv, czv);
               normals.push(n0x, n0y, n0z, n1x, n1y, n1z, n2x, n2y, n2z);
               colors.push(
-                rBase * floorTint0, gBase * floorTint0, bBase * floorTint0,
-                rBase * floorTint1, gBase * floorTint1, bBase * floorTint1,
-                rBase * floorTint2, gBase * floorTint2, bBase * floorTint2
+                rBase * floorTint0,
+                gBase * floorTint0,
+                bBase * floorTint0,
+                rBase * floorTint1,
+                gBase * floorTint1,
+                bBase * floorTint1,
+                rBase * floorTint2,
+                gBase * floorTint2,
+                bBase * floorTint2
               );
             } else {
               positions.push(ax, ay, az, cxv, cyv, czv, bx, by, bz);
               normals.push(n0x, n0y, n0z, n2x, n2y, n2z, n1x, n1y, n1z);
               colors.push(
-                rBase * floorTint0, gBase * floorTint0, bBase * floorTint0,
-                rBase * floorTint2, gBase * floorTint2, bBase * floorTint2,
-                rBase * floorTint1, gBase * floorTint1, bBase * floorTint1
+                rBase * floorTint0,
+                gBase * floorTint0,
+                bBase * floorTint0,
+                rBase * floorTint2,
+                gBase * floorTint2,
+                bBase * floorTint2,
+                rBase * floorTint1,
+                gBase * floorTint1,
+                bBase * floorTint1
               );
             }
           }
@@ -878,198 +859,5 @@ export class ChunkedVolumetricSoil {
     this.grainInst.dispose();
     this.grainGeo.dispose();
     this.grainMat.dispose();
-  }
-}
-
-/**
- * High-resolution fine-grain soil cross-section cap pressed against a glass wall
- * or rendered live at the active 3D Cutaway Slice plane.
- */
-class GlassCrossSectionCap {
-  public readonly mesh: THREE.Mesh;
-  public readonly texture: THREE.CanvasTexture;
-  public readonly geo: THREE.PlaneGeometry;
-  private readonly canvas: HTMLCanvasElement;
-  private readonly ctx: CanvasRenderingContext2D;
-  private readonly img: ImageData;
-  private readonly mat: THREE.MeshStandardMaterial;
-  private readonly grainSeed: Uint8Array;
-
-  constructor(
-    worldW: number,
-    worldH: number,
-    texW: number,
-    texH: number,
-    clipPlane: THREE.Plane | null
-  ) {
-    this.canvas = document.createElement('canvas');
-    this.canvas.width = texW;
-    this.canvas.height = texH;
-    this.ctx = this.canvas.getContext('2d')!;
-    this.img = this.ctx.createImageData(texW, texH);
-
-    // Deterministic 2D isotropic hash table for fine sand grains (zero diagonal striping!)
-    this.grainSeed = new Uint8Array(texW * texH);
-    for (let py = 0; py < texH; py++) {
-      for (let px = 0; px < texW; px++) {
-        let h = Math.imul(px, 374761393) + Math.imul(py, 668265263);
-        h = Math.imul(h ^ (h >>> 13), 1274126177);
-        h ^= h >>> 16;
-        this.grainSeed[py * texW + px] = h & 255;
-      }
-    }
-
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.minFilter = THREE.LinearFilter;
-    this.texture.magFilter = THREE.LinearFilter;
-
-    this.mat = new THREE.MeshStandardMaterial({
-      map: this.texture,
-      transparent: true,
-      alphaTest: 0.35,
-      roughness: 0.9,
-      metalness: 0.02,
-      side: THREE.FrontSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -2,
-      clippingPlanes: clipPlane ? [clipPlane] : [],
-    });
-
-    this.geo = new THREE.PlaneGeometry(worldW, worldH);
-    this.mesh = new THREE.Mesh(this.geo, this.mat);
-    this.mesh.userData.isCrossSectionCap = true;
-    this.mesh.receiveShadow = true;
-  }
-
-  public paintZSlice(engine: AntColonyEngine, gz: number, flipX: boolean): void {
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    const data = this.img.data;
-    const terrain = engine.terrain;
-    const rock = engine.rockMask;
-    const sliceSize = terrain.sliceSize;
-    const clampedGz = clamp(gz, 0, GRID_D - 1);
-    const zOff = clampedGz * sliceSize;
-
-    const sub = SUBSTRATE_MAP[engine.substrateId];
-    const strata = sub.strataColors.map(hexToRgb);
-    const pebbleRgb = hexToRgb(sub.pebbleColor);
-
-    for (let py = 0; py < h; py++) {
-      const gyF = (py / (h - 1)) * (GRID_H - 1);
-      const gy = Math.min(GRID_H - 1, Math.floor(gyF));
-      const depthNorm = clamp((gyF - SURFACE_BASE_Y) / (GRID_H - SURFACE_BASE_Y), 0, 1);
-      const sPos = depthNorm * (strata.length - 1);
-      const sIdx = Math.min(strata.length - 2, Math.floor(sPos));
-      const baseRgb = lerpRgb(strata[sIdx], strata[sIdx + 1], sPos - sIdx);
-      const rowOff = zOff + gy * GRID_W;
-
-      for (let px = 0; px < w; px++) {
-        const pIdx = py * w + px;
-        const dIdx = pIdx * 4;
-        const gxF = ((flipX ? w - 1 - px : px) / (w - 1)) * (GRID_W - 1);
-        const gx = Math.min(GRID_W - 1, Math.floor(gxF));
-
-        // Smooth trilinear soil density eliminates voxel stair-stepping on topsoil & tunnel rims!
-        const density = terrain.sampleSoilSmooth(gxF, gyF, clampedGz);
-        if (density < 0.49) {
-          data[dIdx + 3] = 0;
-          continue;
-        }
-
-        const isRock = rock[rowOff + gx] === 1;
-        const grain = this.grainSeed[pIdx];
-        const grainMod = 0.8 + (grain / 255) * 0.4;
-        const quartz = grain > 243 ? 28 : 0;
-        const mVal = engine.fields.sampleMoisture(gxF, gyF, clampedGz);
-        const moistDarken = 1.0 - Math.max(0, mVal - 0.35) * 0.42;
-
-        // Subtle compacted earth rim darkening right along tunnel borders
-        const edgeRim = density < 0.68 ? 0.72 + ((density - 0.49) / 0.19) * 0.28 : 1.0;
-        const scale = grainMod * moistDarken * edgeRim;
-
-        if (isRock) {
-          data[dIdx] = Math.min(255, pebbleRgb[0] * scale);
-          data[dIdx + 1] = Math.min(255, pebbleRgb[1] * scale);
-          data[dIdx + 2] = Math.min(255, pebbleRgb[2] * scale);
-        } else {
-          data[dIdx] = Math.min(255, baseRgb[0] * scale + quartz);
-          data[dIdx + 1] = Math.min(255, baseRgb[1] * scale + quartz * 0.94);
-          data[dIdx + 2] = Math.min(255, baseRgb[2] * scale + quartz * 0.85);
-        }
-        data[dIdx + 3] = 255;
-      }
-    }
-
-    this.ctx.putImageData(this.img, 0, 0);
-    this.texture.needsUpdate = true;
-  }
-
-  public paintXSlice(engine: AntColonyEngine, gx: number, flipZ: boolean): void {
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    const data = this.img.data;
-    const terrain = engine.terrain;
-    const rock = engine.rockMask;
-    const sliceSize = terrain.sliceSize;
-    const cx = clamp(gx, 0, GRID_W - 1);
-
-    const sub = SUBSTRATE_MAP[engine.substrateId];
-    const strata = sub.strataColors.map(hexToRgb);
-    const pebbleRgb = hexToRgb(sub.pebbleColor);
-
-    for (let py = 0; py < h; py++) {
-      const gyF = (py / (h - 1)) * (GRID_H - 1);
-      const gy = Math.min(GRID_H - 1, Math.floor(gyF));
-      const depthNorm = clamp((gyF - SURFACE_BASE_Y) / (GRID_H - SURFACE_BASE_Y), 0, 1);
-      const sPos = depthNorm * (strata.length - 1);
-      const sIdx = Math.min(strata.length - 2, Math.floor(sPos));
-      const baseRgb = lerpRgb(strata[sIdx], strata[sIdx + 1], sPos - sIdx);
-
-      for (let px = 0; px < w; px++) {
-        const pIdx = py * w + px;
-        const dIdx = pIdx * 4;
-        const gzF = ((flipZ ? w - 1 - px : px) / (w - 1)) * (GRID_D - 1);
-        const gz = Math.min(GRID_D - 1, Math.floor(gzF));
-        const vi = gz * sliceSize + gy * GRID_W + cx;
-
-        const density = terrain.sampleSoilSmooth(cx, gyF, gzF);
-        if (density < 0.49) {
-          data[dIdx + 3] = 0;
-          continue;
-        }
-
-        const isRock = rock[vi] === 1;
-        const grain = this.grainSeed[pIdx];
-        const grainMod = 0.8 + (grain / 255) * 0.4;
-        const quartz = grain > 243 ? 28 : 0;
-        const mVal = engine.fields.sampleMoisture(cx, gyF, gzF);
-        const moistDarken = 1.0 - Math.max(0, mVal - 0.35) * 0.42;
-        const edgeRim = density < 0.68 ? 0.72 + ((density - 0.49) / 0.19) * 0.28 : 1.0;
-        const scale = grainMod * moistDarken * edgeRim;
-
-        if (isRock) {
-          data[dIdx] = Math.min(255, pebbleRgb[0] * scale);
-          data[dIdx + 1] = Math.min(255, pebbleRgb[1] * scale);
-          data[dIdx + 2] = Math.min(255, pebbleRgb[2] * scale);
-        } else {
-          data[dIdx] = Math.min(255, baseRgb[0] * scale + quartz);
-          data[dIdx + 1] = Math.min(255, baseRgb[1] * scale + quartz * 0.94);
-          data[dIdx + 2] = Math.min(255, baseRgb[2] * scale + quartz * 0.85);
-        }
-        data[dIdx + 3] = 255;
-      }
-    }
-
-    this.ctx.putImageData(this.img, 0, 0);
-    this.texture.needsUpdate = true;
-  }
-
-  public dispose(): void {
-    this.geo.dispose();
-    this.mat.dispose();
-    this.texture.dispose();
   }
 }

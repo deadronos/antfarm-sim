@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
-import { gridToWorldOut } from './marchingSquaresSoil';
+import { gridToWorldOut } from './worldCoords';
 
 const MAX_MINORS = 180;
 const MAX_MAJORS = 60;
