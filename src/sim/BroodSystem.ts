@@ -47,6 +47,30 @@ export class BroodSystem {
     this.recentHatches = demoMode ? 3 : 0;
   }
 
+  public getInternalState(): { nextBroodId: number; eggLayTimer: number; recentHatches: number } {
+    return {
+      nextBroodId: this.nextBroodId,
+      eggLayTimer: this.eggLayTimer,
+      recentHatches: this.recentHatches,
+    };
+  }
+
+  public setInternalState(s: {
+    nextBroodId?: number;
+    eggLayTimer?: number;
+    recentHatches?: number;
+  }): void {
+    if (typeof s.nextBroodId === 'number' && Number.isFinite(s.nextBroodId)) {
+      this.nextBroodId = Math.max(1, Math.floor(s.nextBroodId));
+    }
+    if (typeof s.eggLayTimer === 'number' && Number.isFinite(s.eggLayTimer)) {
+      this.eggLayTimer = Math.max(0, s.eggLayTimer);
+    }
+    if (typeof s.recentHatches === 'number' && Number.isFinite(s.recentHatches)) {
+      this.recentHatches = Math.max(0, Math.floor(s.recentHatches));
+    }
+  }
+
   public seedInitialBrood(
     nurseryChamber: Chamber,
     terrain: TerrainGrid,
