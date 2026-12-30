@@ -154,15 +154,15 @@ export function createGranularSoilMaterial(clipPlane: THREE.Plane): THREE.MeshSt
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        // Distance-attenuated 3D smooth granular micro-relief bump (zero camera-motion shimmer!)
+        // Distance-attenuated 3D smooth granular micro-relief bump (clamped for ANGLE/D3D11 stability!)
         float camDist = length(vViewPosition);
-        float bumpFade = clamp(1.0 - (camDist - 5.0) / 18.0, 0.15, 0.65);
+        float bumpFade = clamp(1.0 - (camDist - 5.0) / 16.0, 0.12, 0.55);
         float hGrain = soilGrainNoise(vSoilWorldPos * 32.0) * 0.72 + soilGrainNoise(vSoilWorldPos * 74.0) * 0.28;
         vec3 dPosX = dFdx(vSoilWorldPos);
         vec3 dPosY = dFdy(vSoilWorldPos);
-        float dHX = dFdx(hGrain);
-        float dHY = dFdy(hGrain);
-        vec3 grainPerturb = normalize(normal - (dPosX * dHX + dPosY * dHY) * 2.8);
+        float dHX = clamp(dFdx(hGrain), -0.22, 0.22);
+        float dHY = clamp(dFdy(hGrain), -0.22, 0.22);
+        vec3 grainPerturb = normalize(normal - (dPosX * dHX + dPosY * dHY) * 2.4);
         normal = normalize(mix(normal, grainPerturb, bumpFade));
         `
       );
