@@ -15,6 +15,31 @@ export function lerpRgb(
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
 
+// Shared moisture heatmap palette (0..1 linear/display blend stops):
+// dry warm amber -> optimal emerald -> saturated sky blue
+const MOISTURE_DRY_RGB: [number, number, number] = [0.78, 0.52, 0.18];
+const MOISTURE_OPT_RGB: [number, number, number] = [0.16, 0.68, 0.46];
+const MOISTURE_SAT_RGB: [number, number, number] = [0.08, 0.58, 0.95];
+
+/** Zero-alloc moisture heatmap lookup writing 0..1 RGB into `out`. */
+export function sampleMoistureHeatmapOut(
+  mVal: number,
+  out: { r: number; g: number; b: number }
+): void {
+  const mt = clamp((mVal - 0.2) / 0.7, 0, 1);
+  if (mt < 0.5) {
+    const t = mt * 2;
+    out.r = MOISTURE_DRY_RGB[0] + (MOISTURE_OPT_RGB[0] - MOISTURE_DRY_RGB[0]) * t;
+    out.g = MOISTURE_DRY_RGB[1] + (MOISTURE_OPT_RGB[1] - MOISTURE_DRY_RGB[1]) * t;
+    out.b = MOISTURE_DRY_RGB[2] + (MOISTURE_OPT_RGB[2] - MOISTURE_DRY_RGB[2]) * t;
+  } else {
+    const t = (mt - 0.5) * 2;
+    out.r = MOISTURE_OPT_RGB[0] + (MOISTURE_SAT_RGB[0] - MOISTURE_OPT_RGB[0]) * t;
+    out.g = MOISTURE_OPT_RGB[1] + (MOISTURE_SAT_RGB[1] - MOISTURE_OPT_RGB[1]) * t;
+    out.b = MOISTURE_OPT_RGB[2] + (MOISTURE_SAT_RGB[2] - MOISTURE_OPT_RGB[2]) * t;
+  }
+}
+
 /**
  * High-resolution fine-grain soil cross-section cap pressed against a glass wall
  * or rendered live at the active 3D Cutaway Slice plane.
@@ -28,6 +53,7 @@ export class GlassCrossSectionCap {
   private readonly img: ImageData;
   private readonly mat: THREE.MeshStandardMaterial;
   private readonly grainSeed: Uint8Array;
+  private readonly heatTmp = { r: 0, g: 0, b: 0 };
 
   constructor(
     worldW: number,
@@ -77,7 +103,12 @@ export class GlassCrossSectionCap {
     this.mesh.receiveShadow = true;
   }
 
-  public paintZSlice(engine: AntColonyEngine, gz: number, flipX: boolean): void {
+  public paintZSlice(
+    engine: AntColonyEngine,
+    gz: number,
+    flipX: boolean,
+    showMoistureTint = false
+  ): void {
     const w = this.canvas.width;
     const h = this.canvas.height;
     const data = this.img.data;
@@ -86,6 +117,7 @@ export class GlassCrossSectionCap {
     const sliceSize = terrain.sliceSize;
     const clampedGz = clamp(gz, 0, GRID_D - 1);
     const zOff = clampedGz * sliceSize;
+    const heat = this.heatTmp;
 
     const sub = SUBSTRATE_MAP[engine.substrateId];
     const strata = sub.strataColors.map(hexToRgb);
@@ -124,15 +156,27 @@ export class GlassCrossSectionCap {
         const edgeRim = density < 0.68 ? 0.72 + ((density - 0.49) / 0.19) * 0.28 : 1.0;
         const scale = grainMod * moistDarken * edgeRim;
 
+        let r: number;
+        let g: number;
+        let b: number;
         if (isRock) {
-          data[dIdx] = Math.min(255, pebbleRgb[0] * scale);
-          data[dIdx + 1] = Math.min(255, pebbleRgb[1] * scale);
-          data[dIdx + 2] = Math.min(255, pebbleRgb[2] * scale);
+          r = Math.min(255, pebbleRgb[0] * scale);
+          g = Math.min(255, pebbleRgb[1] * scale);
+          b = Math.min(255, pebbleRgb[2] * scale);
         } else {
-          data[dIdx] = Math.min(255, baseRgb[0] * scale + quartz);
-          data[dIdx + 1] = Math.min(255, baseRgb[1] * scale + quartz * 0.94);
-          data[dIdx + 2] = Math.min(255, baseRgb[2] * scale + quartz * 0.85);
+          r = Math.min(255, baseRgb[0] * scale + quartz);
+          g = Math.min(255, baseRgb[1] * scale + quartz * 0.94);
+          b = Math.min(255, baseRgb[2] * scale + quartz * 0.85);
         }
+        if (showMoistureTint) {
+          sampleMoistureHeatmapOut(mVal, heat);
+          r = r * 0.45 + heat.r * 255 * 0.55;
+          g = g * 0.45 + heat.g * 255 * 0.55;
+          b = b * 0.45 + heat.b * 255 * 0.55;
+        }
+        data[dIdx] = r;
+        data[dIdx + 1] = g;
+        data[dIdx + 2] = b;
         data[dIdx + 3] = 255;
       }
     }
@@ -141,7 +185,12 @@ export class GlassCrossSectionCap {
     this.texture.needsUpdate = true;
   }
 
-  public paintXSlice(engine: AntColonyEngine, gx: number, flipZ: boolean): void {
+  public paintXSlice(
+    engine: AntColonyEngine,
+    gx: number,
+    flipZ: boolean,
+    showMoistureTint = false
+  ): void {
     const w = this.canvas.width;
     const h = this.canvas.height;
     const data = this.img.data;
@@ -149,6 +198,7 @@ export class GlassCrossSectionCap {
     const rock = engine.rockMask;
     const sliceSize = terrain.sliceSize;
     const cx = clamp(gx, 0, GRID_W - 1);
+    const heat = this.heatTmp;
 
     const sub = SUBSTRATE_MAP[engine.substrateId];
     const strata = sub.strataColors.map(hexToRgb);
@@ -184,15 +234,27 @@ export class GlassCrossSectionCap {
         const edgeRim = density < 0.68 ? 0.72 + ((density - 0.49) / 0.19) * 0.28 : 1.0;
         const scale = grainMod * moistDarken * edgeRim;
 
+        let r: number;
+        let g: number;
+        let b: number;
         if (isRock) {
-          data[dIdx] = Math.min(255, pebbleRgb[0] * scale);
-          data[dIdx + 1] = Math.min(255, pebbleRgb[1] * scale);
-          data[dIdx + 2] = Math.min(255, pebbleRgb[2] * scale);
+          r = Math.min(255, pebbleRgb[0] * scale);
+          g = Math.min(255, pebbleRgb[1] * scale);
+          b = Math.min(255, pebbleRgb[2] * scale);
         } else {
-          data[dIdx] = Math.min(255, baseRgb[0] * scale + quartz);
-          data[dIdx + 1] = Math.min(255, baseRgb[1] * scale + quartz * 0.94);
-          data[dIdx + 2] = Math.min(255, baseRgb[2] * scale + quartz * 0.85);
+          r = Math.min(255, baseRgb[0] * scale + quartz);
+          g = Math.min(255, baseRgb[1] * scale + quartz * 0.94);
+          b = Math.min(255, baseRgb[2] * scale + quartz * 0.85);
         }
+        if (showMoistureTint) {
+          sampleMoistureHeatmapOut(mVal, heat);
+          r = r * 0.45 + heat.r * 255 * 0.55;
+          g = g * 0.45 + heat.g * 255 * 0.55;
+          b = b * 0.45 + heat.b * 255 * 0.55;
+        }
+        data[dIdx] = r;
+        data[dIdx + 1] = g;
+        data[dIdx + 2] = b;
         data[dIdx + 3] = 255;
       }
     }

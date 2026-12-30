@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { labAudio } from '../audio/labAudio';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { FIELD_D, FIELD_H, FIELD_W, GRID_D, GRID_H, GRID_W, SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
+import { createMulberry32 } from '../sim/prng';
 import {
   CameraPreset,
   DigBrushSize,
@@ -49,6 +50,7 @@ export interface TerrariumSceneState {
   cameraPreset: CameraPreset;
   cutawaySlice: number; // 0.12..1.0 (1.0 = full 3D block)
   xrayEarth: boolean;
+  clipFrontEntities?: boolean;
   previewMode: boolean;
   onInteract?: () => void;
   onExitFollow?: () => void;
@@ -76,9 +78,13 @@ export class TerrariumSceneController {
   private readonly volumetricSoil: ChunkedVolumetricSoil;
 
   // 3D Volumetric Pheromone Cloud
-  private readonly pheroGeo: THREE.SphereGeometry;
+  private readonly pheroGeo: THREE.PlaneGeometry;
+  private readonly pheroTex: THREE.CanvasTexture;
   private readonly pheroMat: THREE.MeshBasicMaterial;
   private readonly pheroInst: THREE.InstancedMesh;
+  private readonly lastPheroCamQuat = new THREE.Quaternion();
+  private lastPheroMaxGz = Infinity;
+  private lastPheroVisible = false;
 
   // 3D Interaction planes & reticle
   private readonly interactPlane: THREE.Mesh;
@@ -94,6 +100,8 @@ export class TerrariumSceneController {
   private readonly entityPool: EntityInstancedPool;
   private readonly moteGeo: THREE.BufferGeometry;
   private readonly moteMat: THREE.PointsMaterial;
+  private readonly moteNormalCol = new THREE.Color(0xfef3c7);
+  private readonly moteRedCol = new THREE.Color(0xff5247);
   private readonly dustMotes: THREE.Points;
 
   // Camera transition targets
@@ -220,14 +228,29 @@ export class TerrariumSceneController {
     this.volumetricSoil = new ChunkedVolumetricSoil();
     terrariumGroup.add(this.volumetricSoil.group);
 
-    // 3. 3D Volumetric Pheromone Plume Motes
-    this.pheroGeo = new THREE.SphereGeometry(0.11, 6, 5);
+    // 3. 3D Volumetric Pheromone Plume Motes (soft radial billboarded quads)
+    const pheroCanvas = document.createElement('canvas');
+    pheroCanvas.width = 64;
+    pheroCanvas.height = 64;
+    const pCtx = pheroCanvas.getContext('2d')!;
+    const pGrad = pCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    pGrad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    pGrad.addColorStop(0.28, 'rgba(255, 255, 255, 0.65)');
+    pGrad.addColorStop(0.62, 'rgba(255, 255, 255, 0.18)');
+    pGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+    pCtx.fillStyle = pGrad;
+    pCtx.fillRect(0, 0, 64, 64);
+    this.pheroTex = new THREE.CanvasTexture(pheroCanvas);
+
+    this.pheroGeo = new THREE.PlaneGeometry(0.38, 0.38);
     this.pheroMat = new THREE.MeshBasicMaterial({
+      map: this.pheroTex,
       color: 0xffffff,
       transparent: true,
       opacity: 0.62,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
     });
     this.pheroInst = new THREE.InstancedMesh(this.pheroGeo, this.pheroMat, MAX_PHEROMONE_MOTES);
     this.pheroInst.count = 0;
@@ -287,13 +310,14 @@ export class TerrariumSceneController {
     this.entityPool = new EntityInstancedPool();
     terrariumGroup.add(this.entityPool.group);
 
-    // Ambient studio dust motes
+    // Ambient studio dust motes (deterministic seeded placement)
     const moteCount = 55;
     const motePositions = new Float32Array(moteCount * 3);
+    const moteRng = createMulberry32(0x5eedd057);
     for (let i = 0; i < moteCount; i++) {
-      motePositions[i * 3] = (Math.random() - 0.5) * (WORLD_W + 6);
-      motePositions[i * 3 + 1] = (Math.random() - 0.5) * (WORLD_H + 4);
-      motePositions[i * 3 + 2] = (Math.random() - 0.5) * (WORLD_D + 6);
+      motePositions[i * 3] = (moteRng() - 0.5) * (WORLD_W + 6);
+      motePositions[i * 3 + 1] = (moteRng() - 0.5) * (WORLD_H + 4);
+      motePositions[i * 3 + 2] = (moteRng() - 0.5) * (WORLD_D + 6);
     }
     this.moteGeo = new THREE.BufferGeometry();
     this.moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
@@ -397,6 +421,7 @@ export class TerrariumSceneController {
     this.pheroInst.dispose();
     this.pheroGeo.dispose();
     this.pheroMat.dispose();
+    this.pheroTex.dispose();
     this.interactPlane.geometry.dispose();
     (this.interactPlane.material as THREE.Material).dispose();
     this.reticleGeo.dispose();
@@ -641,6 +666,7 @@ export class TerrariumSceneController {
       onInteract?.();
     } else if (activeTool === 'feed') {
       engine.dropFoodAt(hit.gx, hit.gy, foodKind, hit.gz);
+      labAudio.playFoodDrop(foodKind);
       onInteract?.();
     } else if (activeTool === 'mist') {
       this.soilRebuildImmediate = true;
@@ -725,17 +751,19 @@ export class TerrariumSceneController {
     this.reticleMesh.visible = false;
   };
 
-  private updateVolumetricPheromones(eng: AntColonyEngine): void {
+  private updateVolumetricPheromones(eng: AntColonyEngine, maxVisibleGz = Infinity): void {
     const f = eng.fields;
     const dummy = this.dummy;
     const col = this.colorTmp;
     const pos = this.posTmp;
+    const camQuat = this.camera.quaternion;
     const scaleX = GRID_W / FIELD_W;
     const scaleY = GRID_H / FIELD_H;
     const scaleZ = GRID_D / FIELD_D;
     let count = 0;
 
     for (let fz = 1; fz < FIELD_D - 1 && count < MAX_PHEROMONE_MOTES; fz++) {
+      if ((fz + 0.5) * scaleZ > maxVisibleGz) continue;
       const zOff = fz * f.sliceSize;
       for (let fy = 1; fy < FIELD_H - 1 && count < MAX_PHEROMONE_MOTES; fy++) {
         const rowOff = zOff + fy * FIELD_W;
@@ -755,7 +783,7 @@ export class TerrariumSceneController {
             pos
           );
           dummy.position.copy(pos);
-          dummy.rotation.set(0, 0, 0);
+          dummy.quaternion.copy(camQuat);
           dummy.scale.setScalar(0.55 + maxV * 1.35);
           dummy.updateMatrix();
           this.pheroInst.setMatrixAt(count, dummy.matrix);
@@ -778,6 +806,8 @@ export class TerrariumSceneController {
     this.pheroInst.count = count;
     this.pheroInst.instanceMatrix.needsUpdate = true;
     if (this.pheroInst.instanceColor) this.pheroInst.instanceColor.needsUpdate = true;
+    this.lastPheroCamQuat.copy(camQuat);
+    this.lastPheroMaxGz = maxVisibleGz;
   }
 
   private readonly animate = (now: number): void => {
@@ -848,9 +878,16 @@ export class TerrariumSceneController {
       this.grainsSyncedOnce = true;
     }
 
-    // 3. Circadian daylight + Red-Spectrum Entomology Darkroom Lamp + Glass Condensation
+    // 3. Circadian daylight + Red-Spectrum Entomology Darkroom Lamp + Glass Condensation + Heating Pad
     this.lighting.update(eng, isRed, realDt);
     this.enclosure.updateCondensation(eng.moisturePct, this.lighting.redBlend, realDt);
+    this.enclosure.updateHeatingPad(eng.heatingPad, this.lighting.redBlend, now);
+    this.moteMat.color.copy(this.moteNormalCol).lerp(this.moteRedCol, this.lighting.redBlend);
+
+    const maxVisibleGz =
+      this.state.cutawaySlice < 0.992 && !this.state.xrayEarth && this.state.clipFrontEntities
+        ? this.state.cutawaySlice * GRID_D
+        : Infinity;
 
     // 4. Living 3D Fungus Garden for Atta cephalotes
     const spec = SPECIES_MAP[eng.speciesId];
@@ -866,13 +903,23 @@ export class TerrariumSceneController {
     }
 
     // 5. 3D Volumetric Pheromone Plumes
-    this.pheroInst.visible = ovMode === 'pheromones';
-    if (ovMode === 'pheromones' && ++this.overlayFrame % 4 === 0) {
-      this.updateVolumetricPheromones(eng);
+    const showPhero = ovMode === 'pheromones';
+    this.pheroInst.visible = showPhero;
+    if (showPhero) {
+      const camMoved = 1 - Math.abs(this.camera.quaternion.dot(this.lastPheroCamQuat)) > 1e-4;
+      if (
+        !this.lastPheroVisible ||
+        camMoved ||
+        maxVisibleGz !== this.lastPheroMaxGz ||
+        ++this.overlayFrame % 4 === 0
+      ) {
+        this.updateVolumetricPheromones(eng, maxVisibleGz);
+      }
     }
+    this.lastPheroVisible = showPhero;
 
-    // 6. Anatomical GPU-Animated 3D Ants (all ants stay live & visible: solid in back, inside X-Ray ghost shell in front!)
-    const { selectedPos, selectedScale } = this.antRenderer.update(eng);
+    // 6. Anatomical GPU-Animated 3D Ants (ghost front volume by default, or clipped when clipFrontEntities=true)
+    const { selectedPos, selectedScale } = this.antRenderer.update(eng, maxVisibleGz);
     if (selectedPos && !isPrev) {
       this.selectRing.visible = true;
       this.selectRing.position.copy(selectedPos);
@@ -909,7 +956,7 @@ export class TerrariumSceneController {
     }
 
     // 8. Update instanced brood, waste, food, and particles
-    this.entityPool.update(eng);
+    this.entityPool.update(eng, maxVisibleGz);
 
     if (!this.reducedMotion) {
       this.dustMotes.rotation.y = now * 0.00004;
