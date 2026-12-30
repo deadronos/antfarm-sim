@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { labAudio } from '../audio/labAudio';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
-import { GRID_W, SPECIES_MAP } from '../sim/config';
+import { GRID_D, GRID_W, SPECIES_MAP } from '../sim/config';
 import { evaluateMilestones } from '../sim/milestones';
 import {
   CameraPreset,
@@ -167,7 +167,12 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
   };
 
   const handleTapGlass = () => {
-    engine.triggerAlarm(GRID_W * 0.5, 42);
+    const hub = engine.chambers.find((c) => c.id === 'hub') || engine.chambers[0];
+    if (hub) {
+      engine.triggerAlarm(hub.x, hub.y, hub.z);
+    } else {
+      engine.triggerAlarm(GRID_W * 0.5, 24, GRID_D * 0.56);
+    }
     setTapGlassNonce((n) => n + 1);
     labAudio.playGlassTap();
     setAnnouncement('Tapped terrarium glass. Alarm pheromone pulse emitted.');

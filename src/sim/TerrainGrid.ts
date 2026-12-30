@@ -773,14 +773,6 @@ export class TerrainGrid {
             g.vy = 0;
             g.vz = 0;
             g.active = false;
-            // Two-way coupling: newly fallen grain adds a tiny micro-increment of real mass to the resting voxel
-            const rx = clamp(Math.floor(g.x), 1, GRID_W - 2);
-            const ry = clamp(Math.floor(g.y + 0.35), 2, GRID_H - 3);
-            const rz = clamp(Math.floor(g.z), 1, GRID_D - 2);
-            const rIdx = this.idx(rx, ry, rz);
-            if (this.rockMask[rIdx] === 0 && this.soil[rIdx] < 0.96) {
-              this.soil[rIdx] = Math.min(1, this.soil[rIdx] + 0.03);
-            }
           }
         } else {
           g.y = ny;

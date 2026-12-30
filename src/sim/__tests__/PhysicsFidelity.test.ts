@@ -223,11 +223,14 @@ describe('3D Granular earth physics: mass-conserving collapse, fine-grain ballis
     expect(Math.abs(sumSoil() - massBefore)).toBeLessThan(1e-3);
 
     // Step fine ballistic grains under 3D gravity and verify they fall and settle cleanly
+    // without introducing positive mass drift into the 3D soil field
+    const massAfterCollapse = sumSoil();
     for (let i = 0; i < 120; i++) {
       terrain.stepFineGrains(0.03, rng);
     }
     const settledCount = terrain.grains.filter((g) => !g.active).length;
     expect(settledCount).toBeGreaterThan(0);
+    expect(Math.abs(sumSoil() - massAfterCollapse)).toBeLessThan(1e-5);
   });
 
   it('settles food drops onto the new 3D floor when underlying soil is excavated', () => {
@@ -283,5 +286,15 @@ describe('3D Granular earth physics: mass-conserving collapse, fine-grain ballis
     expect(maxZ - minZ).toBeGreaterThan(35);
     // Fine granular sand grains are seeded across 3D topsoil and chamber floors
     expect(engine.terrain.grains.length).toBeGreaterThan(1500);
+
+    // Alarm triggered at the central hub (open 3D cavity) diffuses cleanly into adjacent tunnel air
+    const hub = engine.chambers.find((c) => c.id === 'hub') || engine.chambers[0];
+    expect(engine.isAir(hub.x, hub.y, hub.z)).toBe(true);
+    engine.fields.alarmPheromone.fill(0);
+    engine.triggerAlarm(hub.x, hub.y, hub.z);
+    for (let i = 0; i < 6; i++) {
+      engine.fields.stepPheromonesAndMoisture(engine.terrain, engine.substrateId);
+    }
+    expect(engine.fields.samplePheromone(hub.x, hub.y, hub.z, 'alarm')).toBeGreaterThan(0.15);
   });
 });

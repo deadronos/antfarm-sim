@@ -310,8 +310,19 @@ export class TerrariumSceneController {
       new THREE.PlaneGeometry(WORLD_W, WORLD_H),
       new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
     );
-    this.interactPlane.position.set(0, 0, WORLD_D * 0.48);
+    const initialCutZ =
+      initialState.cutawaySlice >= 0.992
+        ? WORLD_D * 0.48
+        : (initialState.cutawaySlice - 0.5) * WORLD_D;
+    this.interactPlane.position.set(0, 0, initialCutZ);
     terrariumGroup.add(this.interactPlane);
+
+    // Apply initial cutaway & X-Ray state immediately on mount
+    this.volumetricSoil.setCutaway(
+      initialState.cutawaySlice,
+      initialState.xrayEarth,
+      initialState.engine
+    );
 
     this.reticleGeo = new THREE.RingGeometry(0.4, 0.46, 32);
     this.reticleMat = new THREE.MeshBasicMaterial({
@@ -650,8 +661,10 @@ export class TerrariumSceneController {
   };
 
   /**
-   * 3D Raycasting: hits the active cutaway slice plane OR the 3D volumetric soil mesh
-   * so tools work from ANY 360° camera angle (top surface, sides, front, back, or sliced interior)!
+   * 3D Raycasting: passes cleanly through transparent sky/window pixels of outer
+   * GlassCrossSectionCap planes (`sampleSoilSmooth < 0.49`) and skips non-terrain
+   * visuals (`InstancedMesh`, `LineSegments`) to hit true 3D Marching Cubes terrain
+   * or solid soil on the active cutaway plane from ANY 360° camera angle.
    */
   private getHitPoint(
     clientX: number,
@@ -662,28 +675,80 @@ export class TerrariumSceneController {
     this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
 
-    // If sliced, intersect the live cutaway plane first for crisp interior sculpting
-    if (this.state.cutawaySlice < 0.992) {
-      const sliceHits = this.raycaster.intersectObject(this.interactPlane);
-      if (sliceHits.length > 0) {
-        const pt = sliceHits[0].point;
-        const { gx, gy, gz } = worldToGrid(pt.x, pt.y, pt.z);
-        return { gx, gy, gz, wx: pt.x, wy: pt.y, wz: pt.z };
-      }
-    }
+    const engine = this.state.engine;
+    const isSliced = this.state.cutawaySlice < 0.992 && !this.state.xrayEarth;
 
-    // Raycast against actual 3D volumetric soil chunks & glass cross-section caps!
+    // 1. Check solid 3D volumetric terrain chunks & opaque pixels of glass cross-section caps
+    let bestSoilHit: {
+      dist: number;
+      gx: number;
+      gy: number;
+      gz: number;
+      wx: number;
+      wy: number;
+      wz: number;
+    } | null = null;
+
     const soilHits = this.raycaster.intersectObjects(this.volumetricSoil.group.children, false);
     for (const h of soilHits) {
-      if (h.object instanceof THREE.InstancedMesh) continue; // skip micro-grains
+      if (h.object instanceof THREE.InstancedMesh || h.object instanceof THREE.LineSegments) {
+        continue;
+      }
+      if (!h.object.visible) continue;
       const pt = h.point;
+      // Ignore clipped front portion of Marching Cubes chunks when sliced
+      if (isSliced && this.volumetricSoil.sliceClipPlane.distanceToPoint(pt) < -0.02) {
+        continue;
+      }
       const { gx, gy, gz } = worldToGrid(pt.x, pt.y, pt.z);
-      if (gx >= 0 && gx <= GRID_W && gy >= 0 && gy <= GRID_H && gz >= 0 && gz <= GRID_D) {
-        return { gx, gy, gz, wx: pt.x, wy: pt.y, wz: pt.z };
+      if (gx < 0 || gx > GRID_W || gy < 0 || gy > GRID_H || gz < 0 || gz > GRID_D) {
+        continue;
+      }
+      // Pass through transparent alpha-tested sky & glass-wall chamber openings on cross-section caps
+      if (
+        h.object.userData.isCrossSectionCap &&
+        engine.terrain.sampleSoilSmooth(gx, gy, gz) < 0.49
+      ) {
+        continue;
+      }
+      bestSoilHit = { dist: h.distance, gx, gy, gz, wx: pt.x, wy: pt.y, wz: pt.z };
+      break;
+    }
+
+    // 2. When sliced, also check active cutaway plane — accept if it hits solid soil closer than chunks
+    if (isSliced) {
+      const sliceHits = this.raycaster.intersectObject(this.interactPlane);
+      if (sliceHits.length > 0) {
+        const sh = sliceHits[0];
+        const pt = sh.point;
+        const { gx, gy, gz } = worldToGrid(pt.x, pt.y, pt.z);
+        if (
+          gx >= 0 &&
+          gx <= GRID_W &&
+          gy >= 0 &&
+          gy <= GRID_H &&
+          gz >= 0 &&
+          gz <= GRID_D &&
+          engine.terrain.sampleSoilSmooth(gx, gy, gz) >= 0.49 &&
+          (!bestSoilHit || sh.distance <= bestSoilHit.dist + 0.05)
+        ) {
+          return { gx, gy, gz, wx: pt.x, wy: pt.y, wz: pt.z };
+        }
       }
     }
 
-    // Fallback to interaction plane
+    if (bestSoilHit) {
+      return {
+        gx: bestSoilHit.gx,
+        gy: bestSoilHit.gy,
+        gz: bestSoilHit.gz,
+        wx: bestSoilHit.wx,
+        wy: bestSoilHit.wy,
+        wz: bestSoilHit.wz,
+      };
+    }
+
+    // 3. Fallback to interaction plane (e.g., X-Ray mode or open sky click)
     const fallbackHits = this.raycaster.intersectObject(this.interactPlane);
     if (fallbackHits.length > 0) {
       const pt = fallbackHits[0].point;
@@ -691,6 +756,39 @@ export class TerrariumSceneController {
       return { gx, gy, gz, wx: pt.x, wy: pt.y, wz: pt.z };
     }
     return null;
+  }
+
+  /** Selects the closest 3D ant along the current camera ray (works in Diorama, Sliced, and X-Ray modes) */
+  private selectAntAlongRay(clientX: number, clientY: number): boolean {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    const ray = this.raycaster.ray;
+    const engine = this.state.engine;
+    const maxRayDistSq = 0.65 * 0.65;
+    let bestId: number | null = null;
+    let bestScore = Infinity;
+
+    for (const ant of engine.ants) {
+      gridToWorldOut(ant.x, ant.y, ant.z, this.posTmp);
+      const dSq = ray.distanceSqToPoint(this.posTmp);
+      if (dSq <= maxRayDistSq) {
+        const camDist = this.camera.position.distanceTo(this.posTmp);
+        const score = dSq * 4.0 + camDist * 0.015;
+        if (score < bestScore) {
+          bestScore = score;
+          bestId = ant.id;
+        }
+      }
+    }
+
+    if (bestId !== null) {
+      engine.selectedAntId = bestId;
+      return true;
+    }
+    return false;
   }
 
   private readonly handlePointerDown = (e: PointerEvent): void => {
@@ -735,8 +833,10 @@ export class TerrariumSceneController {
       labAudio.playMistSpray();
       onInteract?.();
     } else if (activeTool === 'inspect') {
-      const found = engine.selectAntNear(hit.gx, hit.gy, hit.gz);
-      if (found) onInteract?.();
+      const picked =
+        this.selectAntAlongRay(e.clientX, e.clientY) ||
+        engine.selectAntNear(hit.gx, hit.gy, hit.gz) !== null;
+      if (picked) onInteract?.();
     }
   };
 

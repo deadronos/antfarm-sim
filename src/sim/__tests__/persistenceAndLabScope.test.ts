@@ -55,8 +55,8 @@ describe('P3 #24: Colony persistence, RLE encoding & shareable seed codes', () =
 
   it('serializes and deserializes full colony state accurately', () => {
     const src = new AntColonyEngine(TEST_CONFIG, true, 0x12345678);
-    src.carveAt(95, 72, 6.0, true);
-    src.dropFoodAt(62, 18, 'protein');
+    src.carveAt(46, 36, 4.0, true, 30);
+    src.dropFoodAt(32, 12, 'protein', 34);
     src.setHeatingPad('left');
     src.step(0.03, 2);
 

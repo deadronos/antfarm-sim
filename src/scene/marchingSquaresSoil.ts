@@ -210,6 +210,7 @@ export class ChunkedVolumetricSoil {
 
   private currentSliceNorm = 1.0; // 1.0 = full 3D block, 0.1..0.99 = cutaway slice
   private xrayMode = false;
+  private capsDirty = true;
   private lastSubstrate = '';
 
   // Scratch arrays for Marching Cubes cell evaluation (zero per-cell alloc)
@@ -395,10 +396,18 @@ export class ChunkedVolumetricSoil {
     this.capRight.mesh.visible = !xray;
     this.capSlice.mesh.visible = !xray && isSliced;
 
+    if (!xray && (this.capsDirty || xrayChanged)) {
+      this.capFront.paintZSlice(engine, GRID_D - 1, false);
+      this.capBack.paintZSlice(engine, 0, true);
+      this.capLeft.paintXSlice(engine, 0, false);
+      this.capRight.paintXSlice(engine, GRID_W - 1, true);
+      this.capsDirty = false;
+    }
+
     if (isSliced && !xray) {
       this.capSlice.mesh.position.set(0, 0, cutWorldZ - 0.01);
       this.sliceFrame.position.set(0, 0, cutWorldZ + 0.005);
-      if (sliceChanged || xrayChanged) {
+      if (sliceChanged || xrayChanged || this.capsDirty) {
         const sliceGz = clamp(Math.floor(clampedSlice * (GRID_D - 1)), 1, GRID_D - 2);
         this.capSlice.paintZSlice(engine, sliceGz, false);
       }
@@ -445,6 +454,9 @@ export class ChunkedVolumetricSoil {
           const sliceGz = clamp(Math.floor(this.currentSliceNorm * (GRID_D - 1)), 1, GRID_D - 2);
           this.capSlice.paintZSlice(engine, sliceGz, false);
         }
+        this.capsDirty = false;
+      } else {
+        this.capsDirty = true;
       }
       engine.terrain.soilDirty = false;
       engine.terrain.surfaceDirty = false;
@@ -753,6 +765,7 @@ export class ChunkedVolumetricSoil {
     this.ghostCapFrontMat.dispose();
     this.ghostCapLeftMat.dispose();
     this.ghostCapRightMat.dispose();
+    this.grainInst.dispose();
     this.grainGeo.dispose();
     this.grainMat.dispose();
   }
@@ -813,6 +826,7 @@ class GlassCrossSectionCap {
 
     this.geo = new THREE.PlaneGeometry(worldW, worldH);
     this.mesh = new THREE.Mesh(this.geo, this.mat);
+    this.mesh.userData.isCrossSectionCap = true;
     this.mesh.receiveShadow = true;
   }
 

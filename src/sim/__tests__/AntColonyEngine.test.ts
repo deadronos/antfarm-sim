@@ -81,11 +81,11 @@ describe('AntColonyEngine simulation invariants', () => {
         2026
       );
 
-      engine.carveAt(70, 62, 6.8);
-      engine.dropFoodAt(60, 18, 'honeydew');
-      engine.dropFoodAt(110, 18, 'protein');
-      engine.mistAt(90);
-      engine.triggerAlarm(86, 86);
+      engine.carveAt(42, 34, 4.2, true, 30);
+      engine.dropFoodAt(30, 12, 'honeydew', 36);
+      engine.dropFoodAt(56, 12, 'protein', 24);
+      engine.mistAt(42, 30);
+      engine.triggerAlarm(42, 24, 34);
       engine.setFocus('excavate');
 
       for (let i = 0; i < 240; i++) {
@@ -207,9 +207,9 @@ describe('AntColonyEngine simulation invariants', () => {
   it('keeps pheromone and moisture fields strictly within valid physical bounds', () => {
     const engine = new AntColonyEngine(BASE_CONFIG, true, 777);
 
-    engine.mistAt(90);
-    engine.dropFoodAt(55, 18, 'honeydew');
-    engine.triggerAlarm(86, 86);
+    engine.mistAt(42, 30);
+    engine.dropFoodAt(30, 12, 'honeydew', 34);
+    engine.triggerAlarm(42, 24, 34);
 
     for (let i = 0; i < 180; i++) {
       engine.step(1 / 60, 4);
