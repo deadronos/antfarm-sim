@@ -312,20 +312,22 @@ export class EntityInstancedPool {
     this.leafInst.instanceMatrix.needsUpdate = true;
 
     // Particles (mist / nectar / bursts)
-    const pCount = Math.min(eng.particles.length, MAX_PARTICLES);
-    this.partInst.count = pCount;
-    for (let i = 0; i < pCount; i++) {
+    let partIdx = 0;
+    for (let i = 0; i < eng.particles.length && partIdx < MAX_PARTICLES; i++) {
       const p = eng.particles[i];
+      if (p.z > maxVisibleGz) continue;
       gridToWorldOut(p.x, p.y, p.z, posTmp);
       const fade = Math.max(0.05, 1 - p.life / p.maxLife);
       dummy.position.copy(posTmp);
       dummy.rotation.set(p.life * 6, p.life * 4, 0);
       dummy.scale.setScalar(p.size * fade * 2.2);
       dummy.updateMatrix();
-      this.partInst.setMatrixAt(i, dummy.matrix);
+      this.partInst.setMatrixAt(partIdx, dummy.matrix);
       colorTmp.setHex(p.color);
-      this.partInst.setColorAt(i, colorTmp);
+      this.partInst.setColorAt(partIdx, colorTmp);
+      partIdx++;
     }
+    this.partInst.count = partIdx;
     this.partInst.instanceMatrix.needsUpdate = true;
     if (this.partInst.instanceColor) this.partInst.instanceColor.needsUpdate = true;
   }

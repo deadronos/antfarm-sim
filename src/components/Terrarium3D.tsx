@@ -96,6 +96,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
       cameraPreset,
       cutawaySlice,
       xrayEarth,
+      clipFrontEntities,
       previewMode,
       onInteract,
       onExitFollow,
