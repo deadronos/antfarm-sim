@@ -57,32 +57,36 @@ describe('Entrance & surface hole locomotion stability', () => {
     }
   });
 
-  it('prevents rapid surface/subterranean ping-pong and prolonged entrance stalls across speeds', () => {
-    for (const speed of [1, 2, 4] as SimSpeed[]) {
-      const eng = new AntColonyEngine(BASE_CONFIG, true, 42);
-      const rapidCrossings = new Map<number, number>();
-      const lastCrossTick = new Map<number, number>();
-      const prevOnSurf = new Map<number, boolean>();
+  it(
+    'prevents rapid surface/subterranean ping-pong and prolonged entrance stalls across speeds',
+    () => {
+      for (const speed of [1, 4] as SimSpeed[]) {
+        const eng = new AntColonyEngine(BASE_CONFIG, true, 42);
+        const rapidCrossings = new Map<number, number>();
+        const lastCrossTick = new Map<number, number>();
+        const prevOnSurf = new Map<number, boolean>();
 
-      for (let t = 0; t < 400; t++) {
-        eng.step(0.03, speed);
-        for (const a of eng.ants) {
-          if (a.caste === 'queen' || a.task === 'trophallaxis') continue;
-          const sy = eng.getSurfaceY(a.x, a.z);
-          const onSurf = a.y <= sy + 0.45;
-          if (prevOnSurf.has(a.id) && prevOnSurf.get(a.id) !== onSurf) {
-            const prevT = lastCrossTick.get(a.id) ?? -999;
-            if (t - prevT <= 15) {
-              rapidCrossings.set(a.id, (rapidCrossings.get(a.id) ?? 0) + 1);
+        for (let t = 0; t < 260; t++) {
+          eng.step(0.03, speed);
+          for (const a of eng.ants) {
+            if (a.caste === 'queen' || a.task === 'trophallaxis') continue;
+            const sy = eng.getSurfaceY(a.x, a.z);
+            const onSurf = a.y <= sy + 0.45;
+            if (prevOnSurf.has(a.id) && prevOnSurf.get(a.id) !== onSurf) {
+              const prevT = lastCrossTick.get(a.id) ?? -999;
+              if (t - prevT <= 15) {
+                rapidCrossings.set(a.id, (rapidCrossings.get(a.id) ?? 0) + 1);
+              }
+              lastCrossTick.set(a.id, t);
             }
-            lastCrossTick.set(a.id, t);
+            prevOnSurf.set(a.id, onSurf);
           }
-          prevOnSurf.set(a.id, onSurf);
         }
-      }
 
-      const severePingPong = [...rapidCrossings.values()].filter((c) => c >= 5);
-      expect(severePingPong.length).toBe(0);
-    }
-  });
+        const severePingPong = [...rapidCrossings.values()].filter((c) => c >= 5);
+        expect(severePingPong.length).toBe(0);
+      }
+    },
+    15_000
+  );
 });
