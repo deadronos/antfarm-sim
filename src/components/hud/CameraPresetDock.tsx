@@ -38,7 +38,7 @@ export const CameraPresetDock: React.FC<CameraPresetDockProps> = ({
       className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5"
     >
       {/* Compact 3D Cutaway Slice & X-Ray Pill (never collides with Milestones on narrow viewports) */}
-      <div className="px-2.5 py-1 rounded-full bg-obsidian-900/92 backdrop-blur-md border border-white/15 flex items-center gap-2 shadow-xl">
+      <div className="px-2.5 py-1 rounded-full bg-obsidian-900/95 border border-white/15 flex items-center gap-2 shadow-xl">
         <label className="inline-flex items-center gap-1.5 text-[11px] text-stone-300 whitespace-nowrap">
           <span className="material-symbols-outlined text-[14px] text-amber-400" aria-hidden="true">
             layers
@@ -102,7 +102,7 @@ export const CameraPresetDock: React.FC<CameraPresetDockProps> = ({
       </div>
 
       {/* Camera Preset Pill */}
-      <div className="px-1.5 py-1 rounded-full bg-obsidian-900/90 backdrop-blur-md border border-white/15 flex items-center gap-1 shadow-xl">
+      <div className="px-1.5 py-1 rounded-full bg-obsidian-900/95 border border-white/15 flex items-center gap-1 shadow-xl">
         {CAMERA_PRESETS.map((cam) => {
           const active = cameraPreset === cam.id;
           return (

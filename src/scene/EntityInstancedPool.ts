@@ -58,6 +58,7 @@ export class EntityInstancedPool {
       clearcoatRoughness: 0.12,
     });
     this.eggInst = new THREE.InstancedMesh(this.eggGeo, this.eggMat, MAX_BROOD);
+    this.eggInst.frustumCulled = false;
     this.eggInst.receiveShadow = true;
     this.group.add(this.eggInst);
 
@@ -69,6 +70,7 @@ export class EntityInstancedPool {
       clearcoat: 0.25,
     });
     this.larvaInst = new THREE.InstancedMesh(larvaFallback, this.larvaMat, MAX_BROOD);
+    this.larvaInst.frustumCulled = false;
     this.larvaInst.receiveShadow = true;
     this.group.add(this.larvaInst);
 
@@ -80,6 +82,7 @@ export class EntityInstancedPool {
       metalness: 0.0,
     });
     this.pupaInst = new THREE.InstancedMesh(pupaFallback, this.pupaMat, MAX_BROOD);
+    this.pupaInst.frustumCulled = false;
     this.pupaInst.receiveShadow = true;
     this.group.add(this.pupaInst);
 
@@ -92,6 +95,7 @@ export class EntityInstancedPool {
       metalness: 0.05,
     });
     this.wasteInst = new THREE.InstancedMesh(this.wasteGeo, this.wasteMat, MAX_WASTE);
+    this.wasteInst.frustumCulled = false;
     this.group.add(this.wasteInst);
 
     // Sculpted food drops
@@ -106,6 +110,7 @@ export class EntityInstancedPool {
       opacity: 0.92,
     });
     this.honeydewInst = new THREE.InstancedMesh(this.honeydewGeo, this.honeydewMat, MAX_FOOD);
+    this.honeydewInst.frustumCulled = false;
     this.honeydewInst.castShadow = true;
     this.honeydewInst.receiveShadow = true;
     this.group.add(this.honeydewInst);
@@ -118,6 +123,7 @@ export class EntityInstancedPool {
       metalness: 0.02,
     });
     this.seedInst = new THREE.InstancedMesh(seedFallback, this.seedMat, MAX_FOOD);
+    this.seedInst.frustumCulled = false;
     this.seedInst.castShadow = true;
     this.seedInst.receiveShadow = true;
     this.group.add(this.seedInst);
@@ -129,6 +135,7 @@ export class EntityInstancedPool {
       clearcoat: 0.28,
     });
     this.proteinInst = new THREE.InstancedMesh(proteinFallback, this.proteinMat, MAX_FOOD);
+    this.proteinInst.frustumCulled = false;
     this.proteinInst.castShadow = true;
     this.proteinInst.receiveShadow = true;
     this.group.add(this.proteinInst);
@@ -142,6 +149,7 @@ export class EntityInstancedPool {
       side: THREE.DoubleSide,
     });
     this.leafInst = new THREE.InstancedMesh(leafFallback, this.leafMat, MAX_FOOD);
+    this.leafInst.frustumCulled = false;
     this.leafInst.castShadow = true;
     this.leafInst.receiveShadow = true;
     this.group.add(this.leafInst);
@@ -153,6 +161,7 @@ export class EntityInstancedPool {
       roughness: 0.65,
     });
     this.partInst = new THREE.InstancedMesh(this.partGeo, this.partMat, MAX_PARTICLES);
+    this.partInst.frustumCulled = false;
     this.group.add(this.partInst);
 
     this.loadSculptedEntityMeshes();

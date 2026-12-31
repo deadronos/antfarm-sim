@@ -135,6 +135,7 @@ export class TerrariumSceneController {
   private rafId = 0;
   private overlayFrame = 0;
   private labelFrame = 0;
+  private lastPins: ProjectedChamberPin[] = [];
   private readonly resizeObserver: ResizeObserver;
   private contextLost = false;
   private disposed = false;
@@ -983,7 +984,7 @@ export class TerrariumSceneController {
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
 
-    // 9. Project 3D Chamber Labels (~10 Hz)
+    // 9. Project 3D Chamber Labels (~10 Hz, skip React/compositor updates when unchanged)
     if (!isPrev && showLabels && ++this.labelFrame % 6 === 0) {
       const w = this.container.clientWidth;
       const h = this.container.clientHeight;
@@ -999,15 +1000,34 @@ export class TerrariumSceneController {
           id: ch.id,
           name: ch.name,
           depthCm: ch.depthCm,
-          x: (this.projVec.x * 0.5 + 0.5) * w,
-          y: (-this.projVec.y * 0.5 + 0.5) * h,
+          x: Math.round((this.projVec.x * 0.5 + 0.5) * w),
+          y: Math.round((-this.projVec.y * 0.5 + 0.5) * h),
           visible,
         };
       });
-      this.state.onChamberPinsChange?.(pins);
+      const changed =
+        pins.length !== this.lastPins.length ||
+        pins.some((p, i) => {
+          const prev = this.lastPins[i];
+          return (
+            !prev ||
+            prev.id !== p.id ||
+            prev.visible !== p.visible ||
+            prev.x !== p.x ||
+            prev.y !== p.y ||
+            prev.name !== p.name
+          );
+        });
+      if (changed) {
+        this.lastPins = pins;
+        this.state.onChamberPinsChange?.(pins);
+      }
     } else if ((!showLabels || isPrev) && this.labelFrame !== -1) {
       this.labelFrame = -1;
-      this.state.onChamberPinsChange?.([]);
+      if (this.lastPins.length > 0) {
+        this.lastPins = [];
+        this.state.onChamberPinsChange?.([]);
+      }
     }
   };
 }

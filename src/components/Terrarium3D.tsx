@@ -200,7 +200,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
         <div
           role="alert"
           aria-live="assertive"
-          className="absolute inset-0 z-30 flex items-center justify-center bg-obsidian-950/88 backdrop-blur-md p-4"
+          className="absolute inset-0 z-30 flex items-center justify-center bg-obsidian-950/92 p-4"
         >
           <div className="max-w-sm w-full rounded-xl bg-obsidian-900/95 border border-amber-500/35 shadow-2xl p-4 flex flex-col gap-3">
             <div className="flex items-start gap-2.5">

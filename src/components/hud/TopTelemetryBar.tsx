@@ -49,7 +49,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   };
 
   return (
-    <header className="relative z-30 w-full bg-obsidian-900/95 backdrop-blur-md border-b border-white/10 flex flex-col">
+    <header className="relative z-30 w-full bg-obsidian-900/95 border-b border-white/10 flex flex-col">
       <div className="w-full h-12 px-4 py-1.5 flex items-center justify-between gap-3">
         {/* Left: Brand & Colony Identity */}
         <div className="flex items-center gap-3 min-w-0">

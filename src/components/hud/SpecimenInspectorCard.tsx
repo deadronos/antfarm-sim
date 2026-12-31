@@ -106,7 +106,7 @@ export const SpecimenInspectorCard: React.FC<SpecimenInspectorCardProps> = ({
         <button
           type="button"
           onClick={() => onToggleCollapsed(false)}
-          className="px-3 py-2 rounded-lg bg-obsidian-900/95 backdrop-blur-md border border-white/15 text-[12px] font-label text-stone-200 flex items-center gap-1.5 hover:bg-obsidian-800 shadow-xl"
+          className="px-3 py-2 rounded-lg bg-obsidian-900/95 border border-white/15 text-[12px] font-label text-stone-200 flex items-center gap-1.5 hover:bg-obsidian-800 shadow-xl"
         >
           <span className="material-symbols-outlined text-[16px] text-sky-400" aria-hidden="true">
             biotech
@@ -114,7 +114,7 @@ export const SpecimenInspectorCard: React.FC<SpecimenInspectorCardProps> = ({
           {specimenTitle}
         </button>
       ) : (
-        <article className="w-72 rounded-xl bg-obsidian-950/90 backdrop-blur-md border border-white/15 p-3.5 flex flex-col gap-2.5 shadow-2xl">
+        <article className="w-72 rounded-xl bg-obsidian-950/95 border border-white/15 p-3.5 flex flex-col gap-2.5 shadow-2xl">
           <header className="flex items-start justify-between gap-2">
             <div className="flex flex-col gap-0.5">
               <div className="flex items-center gap-1.5 flex-wrap">
