@@ -164,7 +164,8 @@ export class TerrariumSceneController {
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(width, height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    // Cap pixel ratio at 1.5x to cut 2x Retina fill-rate cost by ~44% while staying crisp
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -831,7 +832,7 @@ export class TerrariumSceneController {
 
     // 2. Rebuild dirty 3D Marching Cubes chunks (~12 Hz throttle, immediate on user sculpt/overlay switch)
     const overlayChanged = ovMode !== this.lastOverlayMode;
-    const moistureCapsDue = this.volumetricSoil.hasPendingMoistureCaps(now);
+    const moistureCapsDue = this.volumetricSoil.hasPendingMoistureCaps(now, eng.moisturePct);
     const soilNeedsRebuild =
       eng.soilDirty ||
       eng.moistureDirty ||

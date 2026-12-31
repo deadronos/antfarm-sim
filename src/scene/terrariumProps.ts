@@ -9,7 +9,7 @@ export interface TerrariumEnclosure {
   group: THREE.Group;
   mossMat: THREE.MeshStandardMaterial;
   fungusGroup: THREE.Group;
-  glassMat: THREE.MeshPhysicalMaterial;
+  glassMat: THREE.MeshStandardMaterial;
   updateSurfaceProps: (engine: AntColonyEngine) => void;
   updateCondensation: (moisturePct: number, redBlend: number, dt: number) => void;
   updateHeatingPad: (mode: HeatingPadMode, redBlend: number, nowMs: number) => void;
@@ -171,17 +171,14 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
   group.add(probeTip);
 
   // --- 2. PHYSICAL GLASS ENCLOSURE, FRESNEL RIM & HIGH-HUMIDITY CONDENSATION ---
+  // Lightweight StandardMaterial paired with the dedicated Fresnel rim shader avoids full-screen clearcoat PBR overdraw
   const glassMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xeef9f6,
       transparent: true,
-      opacity: 0.085,
-      roughness: 0.05,
-      metalness: 0.02,
-      ior: 1.52,
-      reflectivity: 0.95,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
+      opacity: 0.075,
+      roughness: 0.08,
+      metalness: 0.05,
       depthWrite: false,
     })
   );

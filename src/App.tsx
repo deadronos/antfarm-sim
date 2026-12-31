@@ -72,11 +72,29 @@ export const App: React.FC = () => {
     return () => window.clearInterval(interval);
   }, [engine, screen, speed]);
 
-  // Periodic localStorage autosave (~15s) + page hide flush
+  // Periodic localStorage autosave (~45s, deferred to browser idle) + page hide flush
   useEffect(() => {
-    const autosaveId = window.setInterval(() => {
-      saveColonyToStorage(engine);
-    }, 15_000);
+    let idleHandle: number | null = null;
+    const scheduleIdleSave = () => {
+      const ric = (
+        window as unknown as {
+          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        }
+      ).requestIdleCallback;
+      if (ric) {
+        idleHandle = ric(() => {
+          idleHandle = null;
+          saveColonyToStorage(engine);
+        }, { timeout: 2000 });
+      } else {
+        idleHandle = window.setTimeout(() => {
+          idleHandle = null;
+          saveColonyToStorage(engine);
+        }, 0);
+      }
+    };
+
+    const autosaveId = window.setInterval(scheduleIdleSave, 45_000);
 
     const flushSave = () => {
       saveColonyToStorage(engine);
@@ -88,6 +106,12 @@ export const App: React.FC = () => {
     document.addEventListener('visibilitychange', onVisChange);
     return () => {
       window.clearInterval(autosaveId);
+      if (idleHandle !== null) {
+        const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void })
+          .cancelIdleCallback;
+        if (cic) cic(idleHandle);
+        else window.clearTimeout(idleHandle);
+      }
       window.removeEventListener('beforeunload', flushSave);
       document.removeEventListener('visibilitychange', onVisChange);
     };

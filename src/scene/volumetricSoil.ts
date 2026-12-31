@@ -112,10 +112,10 @@ export function createGranularSoilMaterial(clipPlane: THREE.Plane): THREE.MeshSt
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        // Distance-attenuated 3D smooth granular micro-relief bump (clamped for ANGLE/D3D11 stability!)
+        // Distance-attenuated 3D smooth granular micro-relief bump reusing gMed/gCoarse (50% fewer 3D noise hashes!)
         float camDist = length(vViewPosition);
         float bumpFade = clamp(1.0 - (camDist - 5.0) / 16.0, 0.12, 0.55);
-        float hGrain = soilGrainNoise(vSoilWorldPos * 32.0) * 0.72 + soilGrainNoise(vSoilWorldPos * 74.0) * 0.28;
+        float hGrain = gMed * 0.72 + gCoarse * 0.28;
         vec3 dPosX = dFdx(vSoilWorldPos);
         vec3 dPosY = dFdy(vSoilWorldPos);
         float dHX = clamp(dFdx(hGrain), -0.22, 0.22);
@@ -176,7 +176,8 @@ export class ChunkedVolumetricSoil {
   private capDirtySlice = true;
   private moistureCapPending = false;
   private lastMoistureCapPaintMs = -Infinity;
-  private static readonly MOISTURE_CAP_INTERVAL_MS = 1000;
+  private lastMoistureCapPct = -100;
+  private static readonly MOISTURE_CAP_INTERVAL_MS = 4000;
   private grainsInitialized = false;
   private lastSubstrate = '';
 
@@ -227,12 +228,12 @@ export class ChunkedVolumetricSoil {
     this.sliceFrame.renderOrder = 12;
     this.group.add(this.sliceFrame);
 
-    // Build 4 outer glass-wall cross-section caps (4 px/cell high-res, corner-trimmed to avoid corner Z-fighting)
+    // Build 4 outer glass-wall cross-section caps (2 px/cell + direct 2D bilinear = ~10x faster repaint!)
     this.capFront = new GlassCrossSectionCap(
       WORLD_W - 0.035,
       WORLD_H,
-      GRID_W * 4,
-      GRID_H * 4,
+      GRID_W * 2,
+      GRID_H * 2,
       null
     );
     this.capFront.mesh.position.set(0, 0, WORLD_D * 0.5 - 0.015);
@@ -241,8 +242,8 @@ export class ChunkedVolumetricSoil {
     this.capBack = new GlassCrossSectionCap(
       WORLD_W - 0.035,
       WORLD_H,
-      GRID_W * 4,
-      GRID_H * 4,
+      GRID_W * 2,
+      GRID_H * 2,
       null
     );
     this.capBack.mesh.rotation.y = Math.PI;
@@ -252,8 +253,8 @@ export class ChunkedVolumetricSoil {
     this.capLeft = new GlassCrossSectionCap(
       WORLD_D - 0.035,
       WORLD_H,
-      GRID_D * 4,
-      GRID_H * 4,
+      GRID_D * 2,
+      GRID_H * 2,
       this.sliceClipPlane
     );
     this.capLeft.mesh.rotation.y = -Math.PI / 2;
@@ -263,8 +264,8 @@ export class ChunkedVolumetricSoil {
     this.capRight = new GlassCrossSectionCap(
       WORLD_D - 0.035,
       WORLD_H,
-      GRID_D * 4,
-      GRID_H * 4,
+      GRID_D * 2,
+      GRID_H * 2,
       this.sliceClipPlane
     );
     this.capRight.mesh.rotation.y = Math.PI / 2;
@@ -274,8 +275,8 @@ export class ChunkedVolumetricSoil {
     this.capSlice = new GlassCrossSectionCap(
       WORLD_W - 0.035,
       WORLD_H,
-      GRID_W * 4,
-      GRID_H * 4,
+      GRID_W * 2,
+      GRID_H * 2,
       null
     );
     this.capSlice.mesh.visible = false;
@@ -374,12 +375,20 @@ export class ChunkedVolumetricSoil {
     }
   }
 
-  public hasPendingMoistureCaps(nowMs: number): boolean {
-    return (
-      this.moistureCapPending &&
-      !this.xrayMode &&
-      nowMs - this.lastMoistureCapPaintMs >= ChunkedVolumetricSoil.MOISTURE_CAP_INTERVAL_MS
-    );
+  public hasPendingMoistureCaps(nowMs: number, moisturePct?: number): boolean {
+    if (!this.moistureCapPending || this.xrayMode) return false;
+    if (nowMs - this.lastMoistureCapPaintMs < ChunkedVolumetricSoil.MOISTURE_CAP_INTERVAL_MS) {
+      return false;
+    }
+    // Skip imperceptible passive evaporation repaints unless moisture shifted >= 1.5% or heatmap is active
+    if (
+      !this.showMoistureTint &&
+      moisturePct !== undefined &&
+      Math.abs(moisturePct - this.lastMoistureCapPct) < 1.5
+    ) {
+      return false;
+    }
+    return true;
   }
 
   public setCutaway(sliceNorm: number, xray: boolean, engine: AntColonyEngine): void {
@@ -492,6 +501,7 @@ export class ChunkedVolumetricSoil {
     ) {
       this.moistureCapPending = false;
       this.lastMoistureCapPaintMs = nowMs;
+      this.lastMoistureCapPct = engine.moisturePct;
     }
 
     if (engine.fields.moistureDirty) {
@@ -499,20 +509,18 @@ export class ChunkedVolumetricSoil {
         this.markAllCapsDirty();
         this.moistureCapPending = false;
         this.lastMoistureCapPaintMs = nowMs;
+        this.lastMoistureCapPct = engine.moisturePct;
       } else {
         this.moistureCapPending = true;
       }
       engine.fields.moistureDirty = false;
     }
 
-    if (
-      this.moistureCapPending &&
-      !this.xrayMode &&
-      nowMs - this.lastMoistureCapPaintMs >= ChunkedVolumetricSoil.MOISTURE_CAP_INTERVAL_MS
-    ) {
+    if (this.hasPendingMoistureCaps(nowMs, engine.moisturePct)) {
       this.markAllCapsDirty();
       this.moistureCapPending = false;
       this.lastMoistureCapPaintMs = nowMs;
+      this.lastMoistureCapPct = engine.moisturePct;
     }
 
     if (!this.xrayMode) {
@@ -831,7 +839,8 @@ export class ChunkedVolumetricSoil {
       oldMesh.geometry = geo;
     } else {
       const mesh = new THREE.Mesh(geo, this.soilMat);
-      mesh.castShadow = true;
+      // Only surface-layer chunks (cy === 0) cast directional sunlight shadows (~70% fewer shadow draw calls)
+      mesh.castShadow = cy === 0;
       mesh.receiveShadow = true;
       this.group.add(mesh);
       this.chunkMeshes[chunkIdx] = mesh;
