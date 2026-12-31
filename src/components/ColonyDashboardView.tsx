@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { GRID_D, GRID_W, SPECIES_MAP, SUBSTRATE_MAP } from '../sim/config';
 import { evaluateMilestones } from '../sim/milestones';
@@ -16,6 +16,8 @@ interface ColonyDashboardViewProps {
   onImportJson: (payload: unknown) => { ok: true } | { ok: false; error: string };
   onResetAutosave: () => void;
 }
+
+const FOCUS_ORDER: readonly ColonyFocus[] = ['balanced', 'excavate', 'forage'];
 
 const FOCUS_COPY: Record<ColonyFocus, { label: string; note: string }> = {
   balanced: {
@@ -45,12 +47,31 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
   const species = SPECIES_MAP[snapshot.speciesId];
   const substrate = SUBSTRATE_MAP[snapshot.substrateId];
   const focusInfo = FOCUS_COPY[snapshot.focus];
+  const focusRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const milestones = useMemo(() => evaluateMilestones(snapshot), [snapshot]);
   const completedCount = milestones.filter((m) => m.completed).length;
 
   const handleSetFocus = (focus: ColonyFocus) => {
     engine.setFocus(focus);
     onForceRefresh();
+  };
+
+  const handleFocusKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      nextIdx = (idx + 1) % FOCUS_ORDER.length;
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      nextIdx = (idx - 1 + FOCUS_ORDER.length) % FOCUS_ORDER.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = FOCUS_ORDER.length - 1;
+    }
+    if (nextIdx !== -1) {
+      e.preventDefault();
+      handleSetFocus(FOCUS_ORDER[nextIdx]);
+      focusRefs.current[nextIdx]?.focus();
+    }
   };
 
   const handleDropFood = () => {
@@ -151,15 +172,20 @@ export const ColonyDashboardView: React.FC<ColonyDashboardViewProps> = ({
               aria-label="Colony priority focus"
               className="inline-flex items-center p-1 rounded-lg bg-obsidian-900 border border-white/10 gap-1"
             >
-              {(['balanced', 'excavate', 'forage'] as ColonyFocus[]).map((mode) => {
+              {FOCUS_ORDER.map((mode, idx) => {
                 const active = snapshot.focus === mode;
                 return (
                   <button
                     key={mode}
+                    ref={(el) => {
+                      focusRefs.current[idx] = el;
+                    }}
                     role="radio"
                     type="button"
                     aria-checked={active}
+                    tabIndex={active ? 0 : -1}
                     onClick={() => handleSetFocus(mode)}
+                    onKeyDown={(e) => handleFocusKeyDown(e, idx)}
                     className={`px-3 py-1 rounded text-[12px] font-label transition-colors ${
                       active
                         ? 'bg-amber-500 text-obsidian-950 font-semibold'

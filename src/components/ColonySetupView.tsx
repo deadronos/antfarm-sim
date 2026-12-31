@@ -16,9 +16,8 @@ import { Terrarium3D } from './Terrarium3D';
 interface ColonySetupViewProps {
   config: ColonyConfig;
   activeSeed: number;
-  onChangeConfig: (next: ColonyConfig) => void;
-  onLaunchYoung: () => void;
-  onLaunchMature: () => void;
+  onLaunchYoung: (draftConfig: ColonyConfig) => void;
+  onLaunchMature: (draftConfig: ColonyConfig) => void;
   onApplySeedCode: (code: string) => boolean;
   onImportJson: (payload: unknown) => { ok: true } | { ok: false; error: string };
   onReturnToSim: () => void;
@@ -27,40 +26,71 @@ interface ColonySetupViewProps {
 export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
   config,
   activeSeed,
-  onChangeConfig,
   onLaunchYoung,
   onLaunchMature,
   onApplySeedCode,
   onImportJson,
   onReturnToSim,
 }) => {
+  const [draftConfig, setDraftConfig] = useState<ColonyConfig>(() => ({ ...config }));
   const [seedInput, setSeedInput] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const currentSeedCode = encodeSeedCode(config, activeSeed);
-  const selectedSpecies = SPECIES_MAP[config.speciesId];
-  const selectedSubstrate = SUBSTRATE_MAP[config.substrateId];
+  const substrateRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const currentSeedCode = encodeSeedCode(draftConfig, activeSeed);
+  const selectedSpecies = SPECIES_MAP[draftConfig.speciesId];
+  const selectedSubstrate = SUBSTRATE_MAP[draftConfig.substrateId];
 
   const previewEngine = useMemo(() => {
-    return new AntColonyEngine(config, true);
+    return new AntColonyEngine(draftConfig, true, activeSeed);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const lastPreviewRef = useRef({
+    speciesId: draftConfig.speciesId,
+    substrateId: draftConfig.substrateId,
+    seed: activeSeed,
+  });
 
   React.useEffect(() => {
+    const prev = lastPreviewRef.current;
     if (
-      previewEngine.speciesId !== config.speciesId ||
-      previewEngine.substrateId !== config.substrateId
+      prev.speciesId !== draftConfig.speciesId ||
+      prev.substrateId !== draftConfig.substrateId ||
+      prev.seed !== activeSeed
     ) {
-      previewEngine.reset(config, true);
+      lastPreviewRef.current = {
+        speciesId: draftConfig.speciesId,
+        substrateId: draftConfig.substrateId,
+        seed: activeSeed,
+      };
+      previewEngine.reset(draftConfig, true, activeSeed);
     }
-  }, [config, previewEngine]);
+  }, [draftConfig, activeSeed, previewEngine]);
 
   const handleSpeciesSelect = (speciesId: SpeciesId) => {
-    onChangeConfig({ ...config, speciesId });
+    setDraftConfig((prev) => ({ ...prev, speciesId }));
   };
 
   const handleSubstrateSelect = (substrateId: SubstrateId) => {
-    onChangeConfig({ ...config, substrateId });
+    setDraftConfig((prev) => ({ ...prev, substrateId }));
+  };
+
+  const handleSubstrateKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      nextIdx = (idx + 1) % SUBSTRATE_LIST.length;
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      nextIdx = (idx - 1 + SUBSTRATE_LIST.length) % SUBSTRATE_LIST.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = SUBSTRATE_LIST.length - 1;
+    }
+    if (nextIdx !== -1) {
+      e.preventDefault();
+      handleSubstrateSelect(SUBSTRATE_LIST[nextIdx].id);
+      substrateRefs.current[nextIdx]?.focus();
+    }
   };
 
   const handleCopySeed = async () => {
@@ -218,8 +248,10 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
               <input
                 id="colony-name"
                 type="text"
-                value={config.colonyName}
-                onChange={(e) => onChangeConfig({ ...config, colonyName: e.target.value })}
+                value={draftConfig.colonyName}
+                onChange={(e) =>
+                  setDraftConfig((prev) => ({ ...prev, colonyName: e.target.value }))
+                }
                 placeholder="Oakwood Formicarium"
                 className="w-full rounded-lg border border-white/15 bg-obsidian-950/80 px-3.5 py-2 text-[14px] text-stone-100 focus:border-amber-400 focus:outline-none"
               />
@@ -231,7 +263,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
               </span>
               <div className="flex flex-col gap-2">
                 {SPECIES_LIST.map((sp) => {
-                  const active = sp.id === config.speciesId;
+                  const active = sp.id === draftConfig.speciesId;
                   return (
                     <button
                       key={sp.id}
@@ -268,15 +300,20 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
                 aria-label="Soil substrate"
                 className="grid grid-cols-3 p-1 rounded-lg bg-obsidian-950/80 border border-white/10 gap-1"
               >
-                {SUBSTRATE_LIST.map((sub) => {
-                  const active = sub.id === config.substrateId;
+                {SUBSTRATE_LIST.map((sub, idx) => {
+                  const active = sub.id === draftConfig.substrateId;
                   return (
                     <button
                       key={sub.id}
+                      ref={(el) => {
+                        substrateRefs.current[idx] = el;
+                      }}
                       role="radio"
                       type="button"
                       aria-checked={active}
+                      tabIndex={active ? 0 : -1}
                       onClick={() => handleSubstrateSelect(sub.id)}
+                      onKeyDown={(e) => handleSubstrateKeyDown(e, idx)}
                       className={`px-2 py-1.5 rounded-md text-[12px] font-label transition-colors ${
                         active
                           ? 'bg-amber-500 text-obsidian-950 font-semibold'
@@ -346,7 +383,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
             <footer className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
               <button
                 type="button"
-                onClick={onLaunchYoung}
+                onClick={() => onLaunchYoung(draftConfig)}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-stone-100 text-[13px] font-label transition-colors"
               >
                 <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
@@ -356,7 +393,7 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onLaunchMature}
+                onClick={() => onLaunchMature(draftConfig)}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-obsidian-950 font-bold text-[13px] font-label transition-colors"
               >
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">

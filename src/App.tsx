@@ -93,8 +93,13 @@ export const App: React.FC = () => {
     };
   }, [engine]);
 
-  const handleLaunchColony = (demoMode: boolean, explicitSeed?: number) => {
-    engine.reset(config, demoMode, explicitSeed);
+  const handleLaunchColony = (
+    demoMode: boolean,
+    nextConfig: ColonyConfig,
+    explicitSeed?: number
+  ) => {
+    setConfig(nextConfig);
+    engine.reset(nextConfig, demoMode, explicitSeed);
     saveColonyToStorage(engine);
     setSpeed(1);
     refreshSnapshot();
@@ -160,9 +165,8 @@ export const App: React.FC = () => {
           <ColonySetupView
             config={config}
             activeSeed={snapshot.seed}
-            onChangeConfig={setConfig}
-            onLaunchYoung={() => handleLaunchColony(false)}
-            onLaunchMature={() => handleLaunchColony(true)}
+            onLaunchYoung={(draftConfig) => handleLaunchColony(false, draftConfig)}
+            onLaunchMature={(draftConfig) => handleLaunchColony(true, draftConfig)}
             onApplySeedCode={handleApplySeedCode}
             onImportJson={(payload) => {
               const res = handleImportJson(payload);

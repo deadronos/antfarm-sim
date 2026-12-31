@@ -58,6 +58,7 @@ export class EntityInstancedPool {
       clearcoatRoughness: 0.12,
     });
     this.eggInst = new THREE.InstancedMesh(this.eggGeo, this.eggMat, MAX_BROOD);
+    this.eggInst.receiveShadow = true;
     this.group.add(this.eggInst);
 
     const larvaFallback = new THREE.CapsuleGeometry(0.055, 0.11, 5, 8);
@@ -68,6 +69,7 @@ export class EntityInstancedPool {
       clearcoat: 0.25,
     });
     this.larvaInst = new THREE.InstancedMesh(larvaFallback, this.larvaMat, MAX_BROOD);
+    this.larvaInst.receiveShadow = true;
     this.group.add(this.larvaInst);
 
     const pupaFallback = new THREE.CapsuleGeometry(0.068, 0.13, 5, 8);
@@ -78,6 +80,7 @@ export class EntityInstancedPool {
       metalness: 0.0,
     });
     this.pupaInst = new THREE.InstancedMesh(pupaFallback, this.pupaMat, MAX_BROOD);
+    this.pupaInst.receiveShadow = true;
     this.group.add(this.pupaInst);
 
     // Organic waste / deceased ants
@@ -103,6 +106,8 @@ export class EntityInstancedPool {
       opacity: 0.92,
     });
     this.honeydewInst = new THREE.InstancedMesh(this.honeydewGeo, this.honeydewMat, MAX_FOOD);
+    this.honeydewInst.castShadow = true;
+    this.honeydewInst.receiveShadow = true;
     this.group.add(this.honeydewInst);
 
     const seedFallback = new THREE.SphereGeometry(0.18, 10, 8);
@@ -113,6 +118,8 @@ export class EntityInstancedPool {
       metalness: 0.02,
     });
     this.seedInst = new THREE.InstancedMesh(seedFallback, this.seedMat, MAX_FOOD);
+    this.seedInst.castShadow = true;
+    this.seedInst.receiveShadow = true;
     this.group.add(this.seedInst);
 
     const proteinFallback = new THREE.DodecahedronGeometry(0.18, 1);
@@ -122,6 +129,8 @@ export class EntityInstancedPool {
       clearcoat: 0.28,
     });
     this.proteinInst = new THREE.InstancedMesh(proteinFallback, this.proteinMat, MAX_FOOD);
+    this.proteinInst.castShadow = true;
+    this.proteinInst.receiveShadow = true;
     this.group.add(this.proteinInst);
 
     const leafFallback = new THREE.PlaneGeometry(0.55, 0.36);
@@ -133,6 +142,8 @@ export class EntityInstancedPool {
       side: THREE.DoubleSide,
     });
     this.leafInst = new THREE.InstancedMesh(leafFallback, this.leafMat, MAX_FOOD);
+    this.leafInst.castShadow = true;
+    this.leafInst.receiveShadow = true;
     this.group.add(this.leafInst);
 
     // Mist / nectar particles
@@ -301,20 +312,22 @@ export class EntityInstancedPool {
     this.leafInst.instanceMatrix.needsUpdate = true;
 
     // Particles (mist / nectar / bursts)
-    const pCount = Math.min(eng.particles.length, MAX_PARTICLES);
-    this.partInst.count = pCount;
-    for (let i = 0; i < pCount; i++) {
+    let partIdx = 0;
+    for (let i = 0; i < eng.particles.length && partIdx < MAX_PARTICLES; i++) {
       const p = eng.particles[i];
+      if (p.z > maxVisibleGz) continue;
       gridToWorldOut(p.x, p.y, p.z, posTmp);
       const fade = Math.max(0.05, 1 - p.life / p.maxLife);
       dummy.position.copy(posTmp);
       dummy.rotation.set(p.life * 6, p.life * 4, 0);
       dummy.scale.setScalar(p.size * fade * 2.2);
       dummy.updateMatrix();
-      this.partInst.setMatrixAt(i, dummy.matrix);
+      this.partInst.setMatrixAt(partIdx, dummy.matrix);
       colorTmp.setHex(p.color);
-      this.partInst.setColorAt(i, colorTmp);
+      this.partInst.setColorAt(partIdx, colorTmp);
+      partIdx++;
     }
+    this.partInst.count = partIdx;
     this.partInst.instanceMatrix.needsUpdate = true;
     if (this.partInst.instanceColor) this.partInst.instanceColor.needsUpdate = true;
   }

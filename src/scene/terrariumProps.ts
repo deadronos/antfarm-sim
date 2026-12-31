@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AntColonyEngine } from '../sim/AntColonyEngine';
 import { GRID_H, SURFACE_BASE_Y } from '../sim/config';
+import { HeatingPadMode } from '../sim/types';
 import { gridToWorldOut, WORLD_D, WORLD_H, WORLD_W } from './worldCoords';
 
 export interface TerrariumEnclosure {
@@ -11,6 +12,7 @@ export interface TerrariumEnclosure {
   glassMat: THREE.MeshPhysicalMaterial;
   updateSurfaceProps: (engine: AntColonyEngine) => void;
   updateCondensation: (moisturePct: number, redBlend: number, dt: number) => void;
+  updateHeatingPad: (mode: HeatingPadMode, redBlend: number, nowMs: number) => void;
   dispose: () => void;
 }
 
@@ -349,6 +351,125 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     glassFresnelMat.uniforms.uColor.value.copy(fresnelNormalCol).lerp(fresnelRedCol, redBlend);
   };
 
+  // --- 2b. SLEEK 3D LAB HEATING PADS (flush outside left/right glass walls) ---
+  const padH = WORLD_H * 0.56;
+  const padD = WORLD_D - 0.42;
+  const padY = -WORLD_H * 0.16;
+  const padX = WORLD_W / 2 + 0.075;
+
+  const padGlowCanvas = document.createElement('canvas');
+  padGlowCanvas.width = 256;
+  padGlowCanvas.height = 192;
+  const pgCtx = padGlowCanvas.getContext('2d')!;
+  pgCtx.clearRect(0, 0, 256, 192);
+  // Subtle warm rounded perimeter rim trace
+  pgCtx.strokeStyle = 'rgba(255, 165, 64, 0.92)';
+  pgCtx.lineWidth = 10;
+  pgCtx.strokeRect(12, 12, 232, 168);
+  // Soft serpentine radiant heating-element lines
+  pgCtx.strokeStyle = 'rgba(255, 130, 38, 0.55)';
+  pgCtx.lineWidth = 4;
+  pgCtx.beginPath();
+  for (let row = 0; row < 5; row++) {
+    const ry = 36 + row * 30;
+    if (row === 0) pgCtx.moveTo(30, ry);
+    else pgCtx.lineTo(row % 2 === 1 ? 226 : 30, ry);
+    pgCtx.lineTo(row % 2 === 0 ? 226 : 30, ry);
+  }
+  pgCtx.stroke();
+  const padGlowTex = track(new THREE.CanvasTexture(padGlowCanvas));
+  padGlowTex.colorSpace = THREE.SRGBColorSpace;
+
+  const padBodyGeo = track(new THREE.BoxGeometry(0.036, padH, padD));
+  const padBodyMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x1e2026,
+      roughness: 0.9,
+      metalness: 0.08,
+    })
+  );
+  const padStripGeo = track(new THREE.BoxGeometry(0.014, 0.06, padD * 0.86));
+  const padGlowGeo = track(new THREE.PlaneGeometry(padD + 0.02, padH + 0.02));
+  const padNormalCol = new THREE.Color(0xff8c2b);
+  const padRedCol = new THREE.Color(0xff381c);
+
+  const buildHeatingPad = (side: -1 | 1) => {
+    const padGroup = new THREE.Group();
+    padGroup.position.set(side * padX, padY, 0);
+
+    const body = new THREE.Mesh(padBodyGeo, padBodyMat);
+    body.receiveShadow = true;
+    padGroup.add(body);
+
+    const rimMat = track(
+      new THREE.MeshBasicMaterial({
+        map: padGlowTex,
+        color: padNormalCol.clone(),
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    const outerGlow = new THREE.Mesh(padGlowGeo, rimMat);
+    outerGlow.position.set(side * 0.02, 0, 0);
+    outerGlow.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+    outerGlow.renderOrder = 18;
+    padGroup.add(outerGlow);
+
+    const innerGlowMat = track(
+      new THREE.MeshBasicMaterial({
+        color: padNormalCol.clone(),
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    const innerGlow = new THREE.Mesh(padGlowGeo, innerGlowMat);
+    innerGlow.position.set(-side * 0.02, 0, 0);
+    innerGlow.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+    innerGlow.renderOrder = 14;
+    padGroup.add(innerGlow);
+
+    const ledMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xff8c2b,
+        emissive: 0xff6b1a,
+        emissiveIntensity: 0.9,
+        roughness: 0.28,
+        metalness: 0.1,
+      })
+    );
+    const topStrip = new THREE.Mesh(padStripGeo, ledMat);
+    topStrip.position.set(side * 0.016, padH * 0.5 - 0.04, 0);
+    padGroup.add(topStrip);
+
+    padGroup.visible = false;
+    group.add(padGroup);
+    return { group: padGroup, rimMat, innerGlowMat, ledMat };
+  };
+
+  const leftPad = buildHeatingPad(-1);
+  const rightPad = buildHeatingPad(1);
+  const padColorTmp = new THREE.Color();
+
+  const updateHeatingPad = (mode: HeatingPadMode, redBlend: number, nowMs: number) => {
+    leftPad.group.visible = mode === 'left';
+    rightPad.group.visible = mode === 'right';
+    const active = mode === 'left' ? leftPad : mode === 'right' ? rightPad : null;
+    if (!active) return;
+    const pulse = 0.85 + Math.sin(nowMs * 0.0028) * 0.15;
+    padColorTmp.copy(padNormalCol).lerp(padRedCol, redBlend);
+    active.rimMat.color.copy(padColorTmp);
+    active.rimMat.opacity = (0.58 + 0.14 * pulse) * (1 - redBlend * 0.25);
+    active.innerGlowMat.color.copy(padColorTmp);
+    active.innerGlowMat.opacity = 0.14 * pulse * (1 - redBlend * 0.2);
+    active.ledMat.color.copy(padColorTmp);
+    active.ledMat.emissive.copy(padColorTmp);
+    active.ledMat.emissiveIntensity = 0.75 + 0.35 * pulse;
+  };
+
   // Authentic faint emerald-teal soda-lime glass thickness edge strips
   const glassEdgeMat = track(
     new THREE.MeshBasicMaterial({
@@ -623,6 +744,7 @@ export function buildTerrariumEnclosure(engine: AntColonyEngine): TerrariumEnclo
     glassMat,
     updateSurfaceProps,
     updateCondensation,
+    updateHeatingPad,
     dispose: () => {
       disposed = true;
       for (const d of disposables) d.dispose();

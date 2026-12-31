@@ -13,20 +13,25 @@ interface CameraPresetDockProps {
   cameraPreset: CameraPreset;
   cutawaySlice: number;
   xrayEarth: boolean;
+  clipFrontEntities: boolean;
   onSelectPreset: (preset: CameraPreset) => void;
   onChangeCutawaySlice: (slice: number) => void;
   onToggleXrayEarth: () => void;
+  onToggleClipFrontEntities: () => void;
 }
 
 export const CameraPresetDock: React.FC<CameraPresetDockProps> = ({
   cameraPreset,
   cutawaySlice,
   xrayEarth,
+  clipFrontEntities,
   onSelectPreset,
   onChangeCutawaySlice,
   onToggleXrayEarth,
+  onToggleClipFrontEntities,
 }) => {
   const slicePct = Math.round(cutawaySlice * 100);
+  const canClipEntities = cutawaySlice < 0.992 && !xrayEarth;
   return (
     <nav
       aria-label="Camera presets and 3D cutaway controls"
@@ -53,6 +58,28 @@ export const CameraPresetDock: React.FC<CameraPresetDockProps> = ({
             {slicePct}%
           </span>
         </label>
+
+        {canClipEntities && (
+          <>
+            <span className="w-px h-3.5 bg-white/15" aria-hidden="true" />
+            <button
+              type="button"
+              aria-pressed={clipFrontEntities}
+              title="Clip ants, brood, food, and pheromone motes in front of the cutaway slice plane"
+              onClick={onToggleClipFrontEntities}
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-label whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                clipFrontEntities
+                  ? 'bg-amber-500 text-obsidian-950 font-semibold'
+                  : 'text-stone-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                content_cut
+              </span>
+              <span>Clip</span>
+            </button>
+          </>
+        )}
 
         <span className="w-px h-3.5 bg-white/15" aria-hidden="true" />
 
@@ -93,7 +120,7 @@ export const CameraPresetDock: React.FC<CameraPresetDockProps> = ({
               <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                 {cam.icon}
               </span>
-              <span className="hidden sm:inline">{cam.label}</span>
+              <span className="sr-only sm:not-sr-only">{cam.label}</span>
             </button>
           );
         })}

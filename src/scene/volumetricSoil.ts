@@ -12,7 +12,12 @@ import {
   MAX_FINE_GRAINS,
   TOTAL_CHUNKS,
 } from '../sim/TerrainGrid';
-import { GlassCrossSectionCap, hexToRgb, lerpRgb } from './GlassCrossSectionCap';
+import {
+  GlassCrossSectionCap,
+  hexToRgb,
+  lerpRgb,
+  sampleMoistureHeatmapOut,
+} from './GlassCrossSectionCap';
 import { CORNER_OFFSETS, EDGE_CORNERS, EDGE_TABLE, TRI_TABLE } from './marchingCubesTables';
 import { gridToWorldOut, WORLD_D, WORLD_H, WORLD_W } from './worldCoords';
 
@@ -163,6 +168,7 @@ export class ChunkedVolumetricSoil {
 
   private currentSliceNorm = 1.0; // 1.0 = full 3D block, 0.1..0.99 = cutaway slice
   private xrayMode = false;
+  private showMoistureTint = false;
   private capDirtyFront = true;
   private capDirtyBack = true;
   private capDirtyLeft = true;
@@ -183,6 +189,7 @@ export class ChunkedVolumetricSoil {
   private readonly edgeNormY = new Float32Array(12);
   private readonly edgeNormZ = new Float32Array(12);
   private readonly gradTmp = { x: 0, y: 0, z: 0 };
+  private readonly heatTmp = { r: 0, g: 0, b: 0 };
 
   constructor() {
     this.soilMat = createGranularSoilMaterial(this.sliceClipPlane);
@@ -346,23 +353,23 @@ export class ChunkedVolumetricSoil {
     const isSliced = this.currentSliceNorm < 0.992;
 
     if (this.capDirtyFront) {
-      this.capFront.paintZSlice(engine, GRID_D - 1, false);
+      this.capFront.paintZSlice(engine, GRID_D - 1, false, this.showMoistureTint);
       this.capDirtyFront = false;
     }
     if (this.capDirtyBack) {
-      this.capBack.paintZSlice(engine, 0, true);
+      this.capBack.paintZSlice(engine, 0, true, this.showMoistureTint);
       this.capDirtyBack = false;
     }
     if (this.capDirtyLeft) {
-      this.capLeft.paintXSlice(engine, 0, false);
+      this.capLeft.paintXSlice(engine, 0, false, this.showMoistureTint);
       this.capDirtyLeft = false;
     }
     if (this.capDirtyRight) {
-      this.capRight.paintXSlice(engine, GRID_W - 1, true);
+      this.capRight.paintXSlice(engine, GRID_W - 1, true, this.showMoistureTint);
       this.capDirtyRight = false;
     }
     if (isSliced && this.capDirtySlice) {
-      this.capSlice.paintZSlice(engine, this.getActiveSliceGz(), false);
+      this.capSlice.paintZSlice(engine, this.getActiveSliceGz(), false, this.showMoistureTint);
       this.capDirtySlice = false;
     }
   }
@@ -437,7 +444,10 @@ export class ChunkedVolumetricSoil {
     immediate = false
   ): void {
     const subChanged = this.lastSubstrate !== engine.substrateId;
-    if (subChanged || forceAll) {
+    const nextMoistureTint = overlayMode === 'moisture';
+    const moistureTintChanged = nextMoistureTint !== this.showMoistureTint;
+    this.showMoistureTint = nextMoistureTint;
+    if (subChanged || forceAll || moistureTintChanged) {
       this.lastSubstrate = engine.substrateId;
       engine.terrain.markAllChunksDirty();
       this.markAllCapsDirty();
@@ -476,7 +486,10 @@ export class ChunkedVolumetricSoil {
       this.capDirtyLeft &&
       this.capDirtyRight &&
       (!isSliced || this.capDirtySlice);
-    if (allVisibleCapsDirty && (subChanged || forceAll || immediate || anyChunkRebuilt)) {
+    if (
+      allVisibleCapsDirty &&
+      (subChanged || forceAll || moistureTintChanged || immediate || anyChunkRebuilt)
+    ) {
       this.moistureCapPending = false;
       this.lastMoistureCapPaintMs = nowMs;
     }
@@ -708,10 +721,10 @@ export class ChunkedVolumetricSoil {
           }
 
           if (showMoistureTint) {
-            const mt = clamp((mVal - 0.2) / 0.7, 0, 1);
-            rBase = rBase * 0.45 + (0.08 * mt + 0.65 * (1 - mt)) * 0.55;
-            gBase = gBase * 0.45 + (0.58 * mt + 0.45 * (1 - mt)) * 0.55;
-            bBase = bBase * 0.45 + (0.95 * mt + 0.18 * (1 - mt)) * 0.55;
+            sampleMoistureHeatmapOut(mVal, this.heatTmp);
+            rBase = rBase * 0.45 + this.heatTmp.r * 0.55;
+            gBase = gBase * 0.45 + this.heatTmp.g * 0.55;
+            bBase = bBase * 0.45 + this.heatTmp.b * 0.55;
           }
 
           const tri = TRI_TABLE[cubeIndex];
