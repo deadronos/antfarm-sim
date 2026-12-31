@@ -67,6 +67,7 @@ export class TerrariumLighting {
 
     this.redLamp = new THREE.SpotLight(0xff261b, 0, 34, Math.PI * 0.45, 0.55, 1.2);
     this.redLamp.position.set(0, 6.5, 12.5);
+    this.redLamp.visible = false;
     this.scene.add(this.redLamp);
     this.scene.add(this.redLamp.target);
   }
@@ -98,6 +99,7 @@ export class TerrariumLighting {
     this.cavityFill.color.setHex(this._redBlend > 0.35 ? 0xff2216 : 0xffdfb8);
     this.cavityFill.intensity = THREE.MathUtils.lerp(1.4, 3.8, this._redBlend);
     this.backFill.intensity = THREE.MathUtils.lerp(0.85, 0.12, this._redBlend);
+    this.redLamp.visible = this._redBlend > 0.005;
     this.redLamp.intensity = this._redBlend * 42;
   }
 

@@ -181,7 +181,7 @@ export const Terrarium3D: React.FC<Terrarium3DProps> = React.memo(({
                   style={{
                     transform: `translate3d(${pin.x}px, ${pin.y}px, 0) translate(-50%, -100%)`,
                   }}
-                  className="absolute top-0 left-0 px-2 py-0.5 rounded bg-obsidian-950/75 backdrop-blur-md border border-white/15 flex items-center gap-1.5 shadow-lg"
+                  className="absolute top-0 left-0 px-2 py-0.5 rounded bg-obsidian-950/90 border border-white/15 flex items-center gap-1.5 shadow-lg"
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-400/90" />
                   <span className="font-label text-[11px] text-stone-100 whitespace-nowrap">
