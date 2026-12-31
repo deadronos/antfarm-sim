@@ -156,7 +156,17 @@ export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionCon
   desY += sepScratch.dy * 0.25;
   desZ += sepScratch.dz * 0.38;
 
-  // 1d. Surface-adhesion clinging inside 3D tunnels:
+  // 1d. Clean emergence assist when climbing up near an entrance mouth toward a surface target
+  if ((targetOnSurface || ant.task === 'carrying_soil') && ant.y <= antSurfY + 2.5) {
+    const ent = ctx.nav.findNearestEntrance(ant.x, ant.z);
+    if (Math.hypot(ant.x - ent.x, ant.z - ent.z) < 3.2 && ctx.terrain.isAir(ant.x, ant.y - 0.5, ant.z)) {
+      desX += (ent.x - ant.x) * 0.25;
+      desY = Math.min(desY, -0.75);
+      desZ += (ent.z - ant.z) * 0.25;
+    }
+  }
+
+  // 1e. Surface-adhesion clinging inside 3D tunnels:
   // If clinging close to ANY 3D wall/ceiling (soilDist <= 1.25), ants can climb vertical shafts & curved walls freely;
   // only when floating in open chamber air (soilDist > 1.25) apply gentle pull toward nearest surface/floor!
   const floorY = ctx.terrain.findFloorY(ant.x, ant.y, ant.z);
@@ -263,10 +273,11 @@ export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionCon
     ctx.terrain.isAir(nx, ny, nz)
   ) {
     const localSurf = ctx.terrain.getSurfaceY(nx, nz);
-    if (ny >= localSurf - 0.45 && (targetOnSurface || ny >= localSurf - 0.1)) {
-      if (ny < localSurf - 0.25 && targetOnSurface) {
-        ny = localSurf - 0.3;
-      }
+    // Allow smooth emergence onto topsoil when heading to surface (even on large 2x/4x stepDist!)
+    if (targetOnSurface && ny < localSurf - 0.25) {
+      ny = localSurf - 0.3;
+    }
+    if (ny >= localSurf - 0.45 && (targetOnSurface || ny >= localSurf + 0.65)) {
       const movedDist = dist3(ant.x, ant.y, ant.z, nx, ny, nz);
       ant.vx = (nx - ant.x) / Math.max(dt, 0.001);
       ant.vy = (ny - ant.y) / Math.max(dt, 0.001);
@@ -277,6 +288,87 @@ export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionCon
       ant.legPhase += movedDist * 4.5;
       ant.speedNorm = clamp(movedDist / Math.max(stepDist, 0.001), 0.3, 1.0);
       movedForward = true;
+    }
+  }
+
+  if (!movedForward) {
+    // 4b. If slightly embedded in soil (e.g. after mound deposit or slump), gently nudge out into open air
+    if (!ctx.terrain.isAir(ant.x, ant.y, ant.z)) {
+      const gMag = ctx.terrain.sampleSoilGradientOut(ant.x, ant.y, ant.z, gradScratch, 1.0);
+      if (gMag > 0.02) {
+        const ex = clamp(ant.x - (gradScratch.gx / gMag) * 0.45, 1.6, GRID_W - 1.6);
+        const ey = clamp(ant.y - (gradScratch.gy / gMag) * 0.45, 1.6, GRID_H - 2.3);
+        const ez = clamp(ant.z - (gradScratch.gz / gMag) * 0.45, 1.6, GRID_D - 1.6);
+        if (ctx.terrain.isAir(ex, ey, ez)) {
+          ant.x = ex;
+          ant.y = ey;
+          ant.z = ez;
+          movedForward = true;
+        }
+      }
+    }
+
+    // 4c. Wall-tangent slide fallback: glide along tunnel/shaft walls toward `des` instead of stalling
+    if (!movedForward) {
+      const gMag = ctx.terrain.sampleSoilGradientOut(nx, ny, nz, gradScratch, 1.0);
+      let sx = desX;
+      let sy = desY;
+      let sz = desZ;
+      if (gMag > 0.02) {
+        const wnx = gradScratch.gx / gMag;
+        const wny = gradScratch.gy / gMag;
+        const wnz = gradScratch.gz / gMag;
+        const into = sx * wnx + sy * wny + sz * wnz;
+        if (into > 0) {
+          sx -= wnx * (into + 0.15);
+          sy -= wny * (into + 0.15);
+          sz -= wnz * (into + 0.15);
+        }
+      }
+      const sLen = Math.hypot(sx, sy, sz);
+      if (sLen > 1e-3) {
+        sx /= sLen;
+        sy /= sLen;
+        sz /= sLen;
+        const slideStep = stepDist * 0.78;
+        const tx = ant.x + sx * slideStep;
+        let ty = ant.y + sy * slideStep;
+        const tz = ant.z + sz * slideStep;
+        if (
+          tx >= 1.5 &&
+          tx < GRID_W - 1.5 &&
+          ty >= 1.5 &&
+          ty < GRID_H - 2.2 &&
+          tz >= 1.5 &&
+          tz < GRID_D - 1.5 &&
+          ctx.terrain.isAir(tx, ty, tz)
+        ) {
+          const localSurf = ctx.terrain.getSurfaceY(tx, tz);
+          if (targetOnSurface && ty < localSurf - 0.25) {
+            ty = localSurf - 0.3;
+          }
+          if (ty >= localSurf - 0.45 && (targetOnSurface || ty >= localSurf + 0.65)) {
+            const movedDist = dist3(ant.x, ant.y, ant.z, tx, ty, tz);
+            ant.vx = (tx - ant.x) / Math.max(dt, 0.001);
+            ant.vy = (ty - ant.y) / Math.max(dt, 0.001);
+            ant.vz = (tz - ant.z) / Math.max(dt, 0.001);
+            ant.x = tx;
+            ant.y = ty;
+            ant.z = tz;
+            const blend = Math.min(1, dt * 5.5);
+            ant.dirX += (sx - ant.dirX) * blend;
+            ant.dirY += (sy - ant.dirY) * blend;
+            ant.dirZ += (sz - ant.dirZ) * blend;
+            const dl = Math.hypot(ant.dirX, ant.dirY, ant.dirZ) || 1;
+            ant.dirX /= dl;
+            ant.dirY /= dl;
+            ant.dirZ /= dl;
+            ant.legPhase += movedDist * 4.5;
+            ant.speedNorm = clamp(movedDist / Math.max(stepDist, 0.001), 0.3, 0.9);
+            movedForward = true;
+          }
+        }
+      }
     }
   }
 
@@ -355,11 +447,6 @@ export function stepAntLocomotion(ant: AntEntity, dt: number, ctx: LocomotionCon
         ant.x = safe.x;
         ant.y = safe.y;
         ant.z = safe.z;
-      } else if (ant.task === 'digging') {
-        const ent = ctx.nav.findNearestEntrance(ant.x, ant.z);
-        ant.targetX = ent.x;
-        ant.targetZ = ent.z;
-        ant.targetY = ctx.terrain.getSurfaceY(ent.x, ent.z) + 4;
       } else if (ant.caste !== 'queen') {
         ctx.onAssignWorkerTask(ant);
       }
@@ -391,14 +478,22 @@ function stepSurfaceLocomotion3D(
     goalX = ent.x;
     goalZ = ent.z;
 
-    // Descend smoothly into the 3D tunnel mouth when above it
-    if (Math.hypot(ant.x - ent.x, ant.z - ent.z) < 2.8) {
-      const enterY = ant.y + stepDist * 0.9;
-      if (ctx.terrain.isAir(ant.x, enterY, ant.z)) {
-        ant.x += (ent.x - ant.x) * Math.min(1, dt * 6);
-        ant.z += (ent.z - ant.z) * Math.min(1, dt * 6);
-        ant.y = enterY;
-        const b = Math.min(1, dt * 5.0);
+    const dEnt = Math.hypot(ant.x - ent.x, ant.z - ent.z);
+    // Descend cleanly into the open 3D tunnel mouth once close to its centroid
+    if (dEnt < 2.2) {
+      const pull = Math.min(1, dt * 8);
+      const nextX = ant.x + (ent.x - ant.x) * pull;
+      const nextZ = ant.z + (ent.z - ant.z) * pull;
+      const entSurfY = ctx.terrain.getSurfaceY(nextX, nextZ);
+      // Clear the `onSurface` threshold (+0.45) cleanly so subterranean BFS immediately takes over
+      const targetEnterY = Math.max(ant.y + stepDist * 0.95, entSurfY + 1.35);
+      const canEnterHere = ctx.terrain.isAir(nextX, targetEnterY, nextZ);
+      const canEnterCenter = !canEnterHere && ctx.terrain.isAir(ent.x, targetEnterY, ent.z);
+      if (canEnterHere || canEnterCenter) {
+        ant.x = canEnterHere ? nextX : ent.x;
+        ant.z = canEnterHere ? nextZ : ent.z;
+        ant.y = targetEnterY;
+        const b = Math.min(1, dt * 5.5);
         ant.dirX += (0 - ant.dirX) * b;
         ant.dirY += (1 - ant.dirY) * b;
         ant.dirZ += (0 - ant.dirZ) * b;
@@ -408,6 +503,10 @@ function stepSurfaceLocomotion3D(
         ant.dirZ /= dl;
         ant.legPhase += stepDist * 4.5;
         ant.speedNorm = 0.85;
+        ant.stuckTimer = 0;
+        ant.anchorX = ant.x;
+        ant.anchorY = ant.y;
+        ant.anchorZ = ant.z;
         updateSmoothSurfaceNormal3D(ant, dt, ctx.terrain);
         return;
       }
@@ -417,7 +516,14 @@ function stepSurfaceLocomotion3D(
   let dx = goalX - ant.x;
   let dz = goalZ - ant.z;
   const dXZ = Math.hypot(dx, dz);
-  if (dXZ > 0.4) {
+
+  // If a surface forager reached its random patrol point without finding food, pick a new task/spot immediately
+  if (targetOnSurface && dXZ < 0.85 && ant.task === 'foraging' && ant.caste !== 'queen') {
+    ctx.onAssignWorkerTask(ant);
+    return;
+  }
+
+  if (dXZ > 0.35) {
     dx /= dXZ;
     dz /= dXZ;
   } else {
@@ -454,9 +560,26 @@ function stepSurfaceLocomotion3D(
   ant.y = ny;
   ant.z = nz;
   ant.legPhase += moved * 4.5;
-  ant.speedNorm = dXZ > 0.4 ? 0.95 : 0.25;
+  ant.speedNorm = dXZ > 0.35 ? 0.95 : 0.25;
   ant.mandibleOpen =
     ant.task === 'alarm_response' ? 0.9 : ant.carrying !== 'none' ? 0.52 : 0.14;
+
+  // Anti-stall monitor on surface (e.g. if an entrance was packed over by the user)
+  if (dist3(ant.x, ant.y, ant.z, ant.anchorX, ant.anchorY, ant.anchorZ) > 1.8) {
+    ant.anchorX = ant.x;
+    ant.anchorY = ant.y;
+    ant.anchorZ = ant.z;
+    ant.stuckTimer = 0;
+  } else {
+    ant.stuckTimer += dt;
+    if (ant.stuckTimer > 2.2) {
+      ant.stuckTimer = 0;
+      if (ant.caste !== 'queen') {
+        ctx.onAssignWorkerTask(ant);
+      }
+    }
+  }
+
   // Grounding invariant: never float above the 3D topsoil even if an avalanche lowers ground underneath
   const finalSurf = ctx.terrain.getSurfaceY(ant.x, ant.z);
   if (ant.y < finalSurf - 0.65) {

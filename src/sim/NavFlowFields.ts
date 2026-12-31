@@ -140,6 +140,10 @@ export class NavFlowFields {
         return this.distToSurface;
       }
     }
+    if (ant.task === 'digging' && ant.y < 19) {
+      // Guide excavators near the surface/entrance smoothly down the vertical shaft into the nest
+      return this.distToQueen;
+    }
     return null;
   }
 
@@ -148,20 +152,27 @@ export class NavFlowFields {
     this.navImmediate = false;
     this.navRebuildCooldown = 0.25;
 
-    // 1. Build 3D passability mask (a half-res cell is passable if any of its 2x2x2 voxels is air)
+    // 1. Build 3D passability mask (a half-res cell is passable if any of its 2x2x2 voxels is air
+    //    AND it is at/below the topsoil — blocking open sky prevents chamber BFS from leaking upward!)
     const soil = terrain.soil;
     const slice = terrain.sliceSize;
     for (let fz = 0; fz < FIELD_D; fz++) {
       const gz0 = fz * 2;
       const gz1 = Math.min(GRID_D - 1, gz0 + 1);
       const fzOff = fz * this.sliceSize;
-      for (let fy = 0; fy < FIELD_H; fy++) {
-        const gy0 = fy * 2;
-        const gy1 = Math.min(GRID_H - 1, gy0 + 1);
-        const fyOff = fzOff + fy * FIELD_W;
-        for (let fx = 0; fx < FIELD_W; fx++) {
-          const gx0 = fx * 2;
-          const gx1 = Math.min(GRID_W - 1, gx0 + 1);
+      for (let fx = 0; fx < FIELD_W; fx++) {
+        const gx0 = fx * 2;
+        const gx1 = Math.min(GRID_W - 1, gx0 + 1);
+        const surfY = terrain.getSurfaceY(gx0 + 0.5, gz0 + 0.5);
+        for (let fy = 0; fy < FIELD_H; fy++) {
+          const gy0 = fy * 2;
+          const gy1 = Math.min(GRID_H - 1, gy0 + 1);
+          const fyOff = fzOff + fy * FIELD_W;
+          // Exclude open sky strictly above topsoil so subterranean BFS flows stay inside tunnels
+          if (gy1 < surfY - 1.0) {
+            this.passable[fyOff + fx] = 0;
+            continue;
+          }
           const open =
             soil[gz0 * slice + gy0 * GRID_W + gx0] < 0.52 ||
             soil[gz0 * slice + gy0 * GRID_W + gx1] < 0.52 ||
@@ -173,19 +184,41 @@ export class NavFlowFields {
       }
     }
 
-    // 2. Discover 3D surface tunnel mouths across the 2D (x, z) surface
-    const entrances: SurfaceEntrance[] = [];
-    for (let gz = 4; gz < GRID_D - 4; gz += 3) {
-      for (let gx = 4; gx < GRID_W - 4; gx += 3) {
-        if (terrain.isOverTunnelMouth(gx, gz)) {
-          // Cluster nearby mouth cells into distinct entrances
-          const existing = entrances.find((e) => Math.hypot(e.x - gx, e.z - gz) < 8);
-          if (!existing) {
-            entrances.push({ x: gx, z: gz });
-          }
+    // 2. Discover 3D surface tunnel mouths across the 2D (x, z) surface and compute each mouth's open centroid
+    const clusters: Array<{ sumX: number; sumZ: number; count: number; cells: Array<[number, number]> }> = [];
+    for (let gz = 4; gz < GRID_D - 4; gz += 2) {
+      for (let gx = 4; gx < GRID_W - 4; gx += 2) {
+        if (!terrain.isOverTunnelMouth(gx, gz)) continue;
+        let cluster = clusters.find(
+          (c) => Math.hypot(c.sumX / c.count - gx, c.sumZ / c.count - gz) < 7.5
+        );
+        if (!cluster) {
+          cluster = { sumX: 0, sumZ: 0, count: 0, cells: [] };
+          clusters.push(cluster);
         }
+        cluster.sumX += gx;
+        cluster.sumZ += gz;
+        cluster.count++;
+        cluster.cells.push([gx, gz]);
       }
     }
+    const entrances: SurfaceEntrance[] = clusters.map((c) => {
+      const cx = c.sumX / c.count;
+      const cz = c.sumZ / c.count;
+      // Pick the open mouth cell closest to the centroid so the entrance point is guaranteed open straight down
+      let bestX = c.cells[0][0];
+      let bestZ = c.cells[0][1];
+      let bestD2 = Infinity;
+      for (const [mx, mz] of c.cells) {
+        const d2 = (mx - cx) * (mx - cx) + (mz - cz) * (mz - cz);
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestX = mx;
+          bestZ = mz;
+        }
+      }
+      return { x: bestX, z: bestZ };
+    });
     this.surfaceEntrances =
       entrances.length > 0
         ? entrances
@@ -198,8 +231,15 @@ export class NavFlowFields {
     ];
 
     const surfaceSeeds = this.surfaceEntrances.map((e) =>
-      toSeed(e.x, Math.max(2, terrain.getSurfaceY(e.x, e.z) - 0.5), e.z)
+      toSeed(e.x, Math.max(2, terrain.getSurfaceY(e.x, e.z) - 0.8), e.z)
     );
+    // Ensure each entrance mouth cell and the cell just above it are passable for distToSurface emergence
+    for (const [sx, sy, sz] of surfaceSeeds) {
+      this.passable[(sz * FIELD_H + sy) * FIELD_W + sx] = 1;
+      if (sy + 1 < FIELD_H - 1) {
+        this.passable[(sz * FIELD_H + (sy + 1)) * FIELD_W + sx] = 1;
+      }
+    }
     this.computeBfs3D(surfaceSeeds, this.distToSurface);
 
     const queen = findChamberByKind(chambers, 'queen', 0);

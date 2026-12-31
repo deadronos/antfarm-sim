@@ -166,7 +166,9 @@ export class TerrainGrid {
     const ix = clamp(Math.floor(x), 0, GRID_W - 1);
     const iz = clamp(Math.floor(z), 0, GRID_D - 1);
     const zOff = iz * this.sliceSize;
-    const maxTopsoilY = Math.min(GRID_H - 3, SURFACE_BASE_Y + 5);
+    // Only scan the topsoil band (<= SURFACE_BASE_Y + 2); if soil is absent there,
+    // this column is an open tunnel shaft so keep its topsoil rim height intact.
+    const maxTopsoilY = Math.min(GRID_H - 3, SURFACE_BASE_Y + 2);
     for (let y = 1; y <= maxTopsoilY; y++) {
       const d = this.soil[zOff + y * GRID_W + ix];
       if (d >= 0.5) {
