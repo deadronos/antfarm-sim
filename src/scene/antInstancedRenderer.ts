@@ -66,6 +66,7 @@ export class AntInstancedRenderer {
     });
     this.carryOrbInst = new THREE.InstancedMesh(orbGeo, orbMat, MAX_CARRY);
     this.carryOrbInst.count = 0;
+    this.carryOrbInst.frustumCulled = false;
     this.group.add(this.carryOrbInst);
 
     // Carried green leaf fragments (for Atta cephalotes — hoisted like emerald sails!)
@@ -82,6 +83,7 @@ export class AntInstancedRenderer {
     });
     this.carryLeafInst = new THREE.InstancedMesh(leafGeo, leafMat, MAX_CARRY);
     this.carryLeafInst.count = 0;
+    this.carryLeafInst.frustumCulled = false;
     this.group.add(this.carryLeafInst);
 
     void this.loadModels();

@@ -313,7 +313,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
 
         {/* Subtle Top-Center Contextual Hint Pill + Active Overlay Legend */}
         <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5">
-          <div className="px-3 py-1 rounded-full bg-obsidian-950/90 backdrop-blur-md border border-white/15 flex items-center gap-2 shadow-lg">
+          <div className="px-3 py-1 rounded-full bg-obsidian-950/92 border border-white/15 flex items-center gap-2 shadow-lg">
             <span
               className="material-symbols-outlined text-[15px] text-amber-400"
               aria-hidden="true"
@@ -326,7 +326,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           </div>
 
           {overlayMode !== 'none' && (
-            <div className="px-3 py-1 rounded-full bg-obsidian-950/90 backdrop-blur-md border border-white/15 flex items-center gap-3 text-[11px] font-mono text-stone-200 shadow-lg">
+            <div className="px-3 py-1 rounded-full bg-obsidian-950/92 border border-white/15 flex items-center gap-3 text-[11px] font-mono text-stone-200 shadow-lg">
               {overlayMode === 'pheromones' ? (
                 <>
                   <span className="flex items-center gap-1.5">
@@ -399,7 +399,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
           {notebookOpen && (
             <section
               aria-label="Field Notebook Research Milestones"
-              className="w-72 rounded-xl bg-obsidian-950/92 backdrop-blur-md border border-white/15 p-3.5 shadow-2xl flex flex-col gap-2.5"
+              className="w-72 rounded-xl bg-obsidian-950/95 border border-white/15 p-3.5 shadow-2xl flex flex-col gap-2.5"
             >
               <header className="flex items-center justify-between pb-2 border-b border-white/10">
                 <div className="flex items-center gap-1.5">
@@ -451,7 +451,7 @@ export const SimulationHudView: React.FC<SimulationHudViewProps> = ({
             type="button"
             aria-expanded={notebookOpen}
             onClick={handleToggleNotebook}
-            className={`px-3 py-1.5 rounded-full backdrop-blur-md border text-[11px] font-label flex items-center gap-1.5 shadow-xl transition-colors ${
+            className={`px-3 py-1.5 rounded-full border text-[11px] font-label flex items-center gap-1.5 shadow-xl transition-colors ${
               notebookOpen
                 ? 'bg-amber-500 text-obsidian-950 border-amber-400 font-semibold'
                 : 'bg-obsidian-900/90 border-white/15 text-stone-200 hover:bg-obsidian-800'

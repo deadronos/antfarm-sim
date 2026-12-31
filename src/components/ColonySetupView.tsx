@@ -191,11 +191,11 @@ export const ColonySetupView: React.FC<ColonySetupViewProps> = ({
               />
 
               <div className="absolute top-3.5 left-3.5 flex flex-wrap items-center gap-2 pointer-events-none">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-obsidian-950/80 backdrop-blur-md border border-white/[0.12] font-mono text-[11px] text-stone-200 tabular-nums">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-obsidian-950/92 border border-white/[0.12] font-mono text-[11px] text-stone-200 tabular-nums">
                   <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   {selectedSubstrate.badgeText}
                 </span>
-                <span className="inline-flex items-center px-2.5 py-1 rounded bg-obsidian-950/80 backdrop-blur-md border border-amber-400/30 font-mono text-[11px] text-amber-300">
+                <span className="inline-flex items-center px-2.5 py-1 rounded bg-obsidian-950/92 border border-amber-400/30 font-mono text-[11px] text-amber-300">
                   Sculpted GLB + 3D Marching Cubes
                 </span>
               </div>

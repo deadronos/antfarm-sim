@@ -95,7 +95,7 @@ export class GlassCrossSectionCap {
 
     this.mat = new THREE.MeshStandardMaterial({
       map: this.texture,
-      transparent: true,
+      transparent: false,
       alphaTest: 0.35,
       roughness: 0.9,
       metalness: 0.02,

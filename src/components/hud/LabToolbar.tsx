@@ -122,7 +122,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
         aria-orientation="vertical"
         aria-label="Formicarium tools and overlays"
         {...({ focusgroup: 'toolbar wrap block' } as Record<string, string>)}
-        className="max-h-[calc(100vh-5.5rem)] overflow-y-auto lab-scroller bg-obsidian-900/90 backdrop-blur-md border border-white/15 rounded-xl p-1.5 flex flex-col gap-1 shadow-2xl"
+        className="max-h-[calc(100vh-5.5rem)] overflow-y-auto lab-scroller bg-obsidian-900/95 border border-white/15 rounded-xl p-1.5 flex flex-col gap-1 shadow-2xl"
       >
         <div role="group" aria-label="Interaction tools" className="flex flex-col gap-1">
           {(['dig', 'feed', 'mist', 'inspect'] as ToolMode[]).map((tool, idx) => {
@@ -314,7 +314,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
         <section
           id="lab-shortcuts-popover"
           aria-label="Keyboard shortcuts and controls"
-          className="w-64 max-w-[calc(100vw-6rem)] bg-obsidian-950/95 backdrop-blur-md border border-white/15 rounded-xl p-3 shadow-2xl flex flex-col gap-2"
+          className="w-64 max-w-[calc(100vw-6rem)] bg-obsidian-950/95 border border-white/15 rounded-xl p-3 shadow-2xl flex flex-col gap-2"
         >
           <header className="flex items-center justify-between pb-1.5 border-b border-white/10">
             <h2 className="font-title text-[12px] font-bold text-stone-100">
@@ -346,7 +346,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
 
       {/* Contextual Sub-Options Flyout Pill for Dig / Feed / Mist */}
       {activeTool === 'dig' && (
-        <div className="bg-obsidian-900/90 backdrop-blur-md border border-white/15 rounded-lg p-1.5 flex flex-col gap-1 shadow-xl">
+        <div className="bg-obsidian-900/95 border border-white/15 rounded-lg p-1.5 flex flex-col gap-1 shadow-xl">
           <span className="px-1.5 text-[10px] font-mono uppercase tracking-wider text-stone-400">
             Brush
           </span>
@@ -371,7 +371,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
       )}
 
       {activeTool === 'feed' && (
-        <div className="bg-obsidian-900/90 backdrop-blur-md border border-white/15 rounded-lg p-1.5 flex flex-col gap-1 shadow-xl">
+        <div className="bg-obsidian-900/95 border border-white/15 rounded-lg p-1.5 flex flex-col gap-1 shadow-xl">
           <span className="px-1.5 text-[10px] font-mono uppercase tracking-wider text-stone-400">
             Nutrient
           </span>
@@ -395,7 +395,7 @@ export const LabToolbar: React.FC<LabToolbarProps> = ({
       )}
 
       {activeTool === 'mist' && (
-        <div className="bg-obsidian-900/90 backdrop-blur-md border border-white/15 rounded-lg p-1.5 flex flex-col gap-1 shadow-xl">
+        <div className="bg-obsidian-900/95 border border-white/15 rounded-lg p-1.5 flex flex-col gap-1 shadow-xl">
           <button
             type="button"
             onClick={onGlobalMist}

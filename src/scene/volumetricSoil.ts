@@ -120,8 +120,13 @@ export function createGranularSoilMaterial(clipPlane: THREE.Plane): THREE.MeshSt
         vec3 dPosY = dFdy(vSoilWorldPos);
         float dHX = clamp(dFdx(hGrain), -0.22, 0.22);
         float dHY = clamp(dFdy(hGrain), -0.22, 0.22);
-        vec3 grainPerturb = normalize(normal - (dPosX * dHX + dPosY * dHY) * 2.4);
-        normal = normalize(mix(normal, grainPerturb, bumpFade));
+        vec3 perturbVec = clamp((dPosX * dHX + dPosY * dHY) * 2.4, vec3(-0.65), vec3(0.65));
+        vec3 rawPerturb = normal - perturbVec;
+        float perturbLen = length(rawPerturb);
+        vec3 grainPerturb = perturbLen > 1e-4 ? rawPerturb / perturbLen : normal;
+        vec3 mixedNormal = mix(normal, grainPerturb, bumpFade);
+        float mixedLen = length(mixedNormal);
+        normal = mixedLen > 1e-4 ? mixedNormal / mixedLen : normal;
         `
       );
   };
@@ -410,6 +415,13 @@ export class ChunkedVolumetricSoil {
       this.soilMat.depthWrite = !xray;
       this.soilMat.side = THREE.DoubleSide;
       this.soilMat.needsUpdate = true;
+      for (let ci = 0; ci < this.chunkMeshes.length; ci++) {
+        const m = this.chunkMeshes[ci];
+        if (!m) continue;
+        const cy = Math.floor(ci / CHUNKS_X) % CHUNKS_Y;
+        m.castShadow = !xray && cy === 0;
+        m.receiveShadow = !xray;
+      }
     }
 
     const isSliced = clampedSlice < 0.992;
@@ -605,6 +617,11 @@ export class ChunkedVolumetricSoil {
     const halfW = WORLD_W * 0.5;
     const halfH = WORLD_H * 0.5;
     const halfD = WORLD_D * 0.5;
+    // Place each chunk's origin at its world center so Three.js sorts transparent chunks
+    // true back-to-front in X-Ray & Partially Sliced modes instead of tying at (0, 0, 0).
+    const chunkCenterX = (x0 + x1) * 0.5 * sx - halfW;
+    const chunkCenterY = halfH - (y0 + y1) * 0.5 * sy;
+    const chunkCenterZ = (z0 + z1) * 0.5 * sz - halfD;
 
     const gradTmp = this.gradTmp;
     const sampleGrad = (gx: number, gy: number, gz: number): void => {
@@ -675,9 +692,9 @@ export class ChunkedVolumetricSoil {
 
             // Clamp Marching Cubes vertices strictly inside outer glass cross-section caps
             // (cap planes sit at ±(halfW - 0.015) and ±(halfD - 0.015)) -> zero coplanar Z-fighting!
-            evX[e] = clamp(gx * sx - halfW, -halfW + 0.024, halfW - 0.024);
-            evY[e] = halfH - gy * sy;
-            evZ[e] = clamp(gz * sz - halfD, -halfD + 0.024, halfD - 0.024);
+            evX[e] = clamp(gx * sx - halfW, -halfW + 0.024, halfW - 0.024) - chunkCenterX;
+            evY[e] = halfH - gy * sy - chunkCenterY;
+            evZ[e] = clamp(gz * sz - halfD, -halfD + 0.024, halfD - 0.024) - chunkCenterZ;
 
             sampleGrad(x + oa[0], y + oa[1], z + oa[2]);
             const nax = gradTmp.x;
@@ -837,11 +854,13 @@ export class ChunkedVolumetricSoil {
     if (oldMesh) {
       oldMesh.geometry.dispose();
       oldMesh.geometry = geo;
+      oldMesh.position.set(chunkCenterX, chunkCenterY, chunkCenterZ);
     } else {
       const mesh = new THREE.Mesh(geo, this.soilMat);
+      mesh.position.set(chunkCenterX, chunkCenterY, chunkCenterZ);
       // Only surface-layer chunks (cy === 0) cast directional sunlight shadows (~70% fewer shadow draw calls)
-      mesh.castShadow = cy === 0;
-      mesh.receiveShadow = true;
+      mesh.castShadow = !this.xrayMode && cy === 0;
+      mesh.receiveShadow = !this.xrayMode;
       this.group.add(mesh);
       this.chunkMeshes[chunkIdx] = mesh;
     }
@@ -849,8 +868,10 @@ export class ChunkedVolumetricSoil {
     // Share the exact same BufferGeometry for the ghostly X-Ray shell of the sliced-away front volume!
     if (oldGhost) {
       oldGhost.geometry = geo;
+      oldGhost.position.set(chunkCenterX, chunkCenterY, chunkCenterZ);
     } else {
       const ghost = new THREE.Mesh(geo, this.ghostSoilMat);
+      ghost.position.set(chunkCenterX, chunkCenterY, chunkCenterZ);
       ghost.renderOrder = 8;
       this.ghostGroup.add(ghost);
       this.ghostChunkMeshes[chunkIdx] = ghost;
